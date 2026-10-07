@@ -1,0 +1,33 @@
+# Render Blueprint: https://render.com/schema/render.yaml.json
+# Persistent disk requires a paid instance. Region cannot be changed after the first deploy.
+services:
+  - type: web
+    name: sf-permission-intelligence
+    runtime: node
+    plan: starter
+    region: oregon
+    branch: main
+    buildCommand: bash scripts/render-build.sh
+    startCommand: bash scripts/render-start.sh
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    maxShutdownDelaySeconds: 120
+    envVars:
+      - key: NODE_VERSION
+        value: "22.14.0"
+      - key: SPI_HOST
+        value: 0.0.0.0
+      - key: SPI_DATA_DIR
+        value: /var/data
+      - key: SPI_HEADLESS
+        value: "true"
+      - key: SFDX_USE_GENERIC_UNIX_KEYCHAIN
+        value: "true"
+      - key: SF_USE_GENERIC_UNIX_KEYCHAIN
+        value: "true"
+      - key: SPI_OPERATOR_PASSWORD
+        sync: false
+    disk:
+      name: spi-data
+      mountPath: /var/data
+      sizeGB: 1

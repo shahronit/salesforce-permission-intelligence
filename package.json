@@ -1,0 +1,26 @@
+{
+  "name": "sf-permission-intelligence",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Read-only Salesforce Permission Intelligence Agent with an interactive web dashboard",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c blue,green \"npm run dev -w @spi/server\" \"npm run dev -w @spi/web\"",
+    "build": "npm run build -w @spi/web",
+    "start": "npm run start -w @spi/server",
+    "typecheck": "npm run typecheck -w @spi/shared && npm run typecheck -w @spi/server && npm run typecheck -w @spi/web",
+    "test": "npm run test -w @spi/server && npm run test -w @spi/web",
+    "test:e2e": "npm run build && playwright test",
+    "verify:live": "npm run verify:live -w @spi/server --"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "concurrently": "^9.2.0"
+  },
+  "engines": {
+    "node": ">=20.11"
+  }
+}

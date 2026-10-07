@@ -1,0 +1,133 @@
+import { z } from 'zod';
+import { DEFAULT_CATEGORY_IDS } from './categories.js';
+
+export const personaModeSchema = z.enum(['both', 'business', 'assignments']);
+export type PersonaMode = z.infer<typeof personaModeSchema>;
+
+export const outputFormatSchema = z.enum(['xlsx', 'csv', 'both']);
+export type OutputFormat = z.infer<typeof outputFormatSchema>;
+
+export const environmentLabelSchema = z.enum(['Production', 'Sandbox', 'Unknown']);
+export type EnvironmentLabel = z.infer<typeof environmentLabelSchema>;
+
+export const SF_ID_PATTERN = /^[a-zA-Z0-9]{15,18}$/;
+export const SF_API_NAME_PATTERN = /^[A-Za-z0-9_]+$/;
+export const sfIdSchema = z.string().regex(SF_ID_PATTERN, 'Invalid Salesforce ID');
+export const sfApiNameSchema = z.string().max(255).regex(SF_API_NAME_PATTERN, 'Invalid API name');
+
+export const appScopeSchema = z.object({
+  definitionId: sfIdSchema,
+  applicationId: sfIdSchema.nullable().default(null),
+  developerName: sfApiNameSchema,
+  label: z.string().max(255),
+  objectApiNames: z.array(sfApiNameSchema).max(500).default([]),
+  tabNames: z.array(z.string().max(255).regex(/^[A-Za-z0-9_\-]+$/, 'Invalid tab name')).max(500).default([]),
+});
+export type AppScope = z.infer<typeof appScopeSchema>;
+
+export const runScopeSchema = z.object({
+  /** Org the IDs below were looked up in. Other orgs are matched by name, never by ID. */
+  orgId: sfIdSchema.nullable().default(null),
+  userIds: z.array(sfIdSchema).max(200).default([]),
+  users: z
+    .array(z.object({ id: sfIdSchema, name: z.string().max(255), username: z.string().max(255) }))
+    .max(200)
+    .default([]),
+  permissionSetIds: z.array(sfIdSchema).max(2000).default([]),
+  permissionSetNames: z.array(sfApiNameSchema).max(2000).default([]),
+  profileNames: z.array(z.string().max(255)).max(500).default([]),
+  app: appScopeSchema.nullable().optional(),
+}).refine((s) => s.userIds.length === 0 || s.permissionSetIds.length > 0, {
+  message: 'Select at least one permission set for the selected users',
+  path: ['permissionSetIds'],
+});
+export type RunScope = z.infer<typeof runScopeSchema>;
+
+export function isScoped(scope: RunScope | null | undefined): scope is RunScope {
+  return !!scope && (scope.userIds.length > 0 || scope.permissionSetIds.length > 0 || !!scope.app);
+}
+
+export function describeScope(scope: RunScope | null | undefined): string {
+  if (!isScoped(scope)) return 'Full org inventory';
+  const parts: string[] = [];
+  if (scope.userIds.length) parts.push(`${scope.userIds.length} user(s)`);
+  if (scope.permissionSetIds.length) parts.push(`${scope.permissionSetIds.length} permission set(s)`);
+  if (scope.app) parts.push(`app ${scope.app.label} (${scope.app.objectApiNames.length} object(s))`);
+  return `Scoped extraction - not a full org inventory: ${parts.join(', ')}`;
+}
+
+export const runConfigSchema = z.object({
+  environmentIds: z.array(z.string().min(1)).min(1),
+  personaMode: personaModeSchema.default('both'),
+  categories: z.array(z.string()).default([...DEFAULT_CATEGORY_IDS]),
+  includeUnassignedPermissionSets: z.boolean().default(true),
+  includeInactiveUsers: z.boolean().default(false),
+  includeDataDictionary: z.boolean().default(true),
+  runValidation: z.boolean().default(true),
+  compareEnvironments: z.boolean().default(false),
+  generateEffectiveAccess: z.boolean().default(true),
+  outputFormat: outputFormatSchema.default('both'),
+  zipCsv: z.boolean().default(true),
+  sampleRecordAccessChecks: z.boolean().default(true),
+  scope: runScopeSchema.nullable().optional(),
+});
+export type RunConfig = z.infer<typeof runConfigSchema>;
+
+export const loginSchema = z.object({
+  password: z.string().min(8).max(200),
+});
+
+export const setupSchema = z.object({
+  password: z.string().min(8).max(200),
+  confirmPassword: z.string().min(8).max(200),
+}).refine((v) => v.password === v.confirmPassword, { message: 'Passwords do not match', path: ['confirmPassword'] });
+
+export const environmentCreateSchema = z.object({
+  alias: z.string().min(1).max(120),
+  label: environmentLabelSchema,
+});
+
+export const personaSchema = z.object({
+  name: z.string().min(1).max(120),
+  description: z.string().max(2000).optional().default(''),
+  businessRole: z.string().max(200).optional().default(''),
+  mappingCriteria: z.string().max(2000).optional().default(''),
+});
+
+export const personaMappingSchema = z.object({
+  personaId: z.string().min(1),
+  subjectType: z.enum(['user', 'profile', 'permission_set', 'permission_set_group']),
+  subjectId: z.string().optional(),
+  subjectName: z.string().min(1),
+  criteria: z.string().optional(),
+  evidence: z.unknown().optional(),
+});
+
+export const scheduleSchema = z.object({
+  name: z.string().min(1).max(120),
+  cron: z.string().min(1),
+  timezone: z.string().default('UTC'),
+  enabled: z.boolean().default(true),
+  config: runConfigSchema,
+});
+
+export const comparisonCreateSchema = z.object({
+  productionRunId: z.string().min(1),
+  sandboxRunId: z.string().min(1),
+  category: z.string().optional(),
+  personaId: z.string().optional(),
+  objectApiName: z.string().optional(),
+  permissionSetName: z.string().optional(),
+});
+
+export const pagedQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(50),
+  q: z.string().optional(),
+  objectApiName: z.string().optional(),
+  permissionSetName: z.string().optional(),
+  personaId: z.string().optional(),
+  status: z.string().optional(),
+  sort: z.string().optional(),
+  dir: z.enum(['asc', 'desc']).optional(),
+});

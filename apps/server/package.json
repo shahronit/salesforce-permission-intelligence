@@ -1,0 +1,37 @@
+{
+  "name": "@spi/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch-path=src --watch-path=../../packages/shared/src --watch-preserve-output --import tsx src/index.ts",
+    "start": "cross-env NODE_ENV=production tsx src/index.ts",
+    "start:test": "cross-env NODE_ENV=test SPI_GATEWAY=fixture SPI_DATA_DIR=../../.e2e-data SPI_PORT=4318 tsx src/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "verify:live": "tsx scripts/verifyLive.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/static": "^8.2.0",
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "@salesforce/core": "^8.23.0",
+    "@spi/shared": "*",
+    "archiver": "^7.0.1",
+    "better-sqlite3": "^12.2.0",
+    "croner": "^9.1.0",
+    "csv-parse": "^6.1.0",
+    "cross-env": "^10.0.0",
+    "exceljs": "^4.4.0",
+    "fastify": "^5.5.0",
+    "tsx": "^4.20.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/archiver": "^6.0.3",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.3.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}
