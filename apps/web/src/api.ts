@@ -25,6 +25,15 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return undefined as T;
 }
 
+/** Sends a file as the raw request body; the server reads the file name from a header. */
+export function apiUpload<T>(path: string, file: File): Promise<T> {
+  return api<T>(path, {
+    method: 'POST',
+    body: file,
+    headers: { 'content-type': 'application/octet-stream', 'x-spi-filename': encodeURIComponent(file.name) },
+  });
+}
+
 export function setCsrf(token: string) {
   csrf = token;
 }

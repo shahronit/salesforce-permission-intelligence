@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import path from 'node:path';
 import { runConfigSchema } from '@spi/shared';
 import { config } from '../src/config.js';
 import { getDb, closeDb, nowIso, newId } from '../src/db/client.js';
 import { runExtraction } from '../src/jobs/extractionJob.js';
 import { compareRuns } from '../src/analysis/comparison.js';
+import { runOutputDir } from '../src/reports/csvSafe.js';
 
 describe('fixture extraction', () => {
   beforeAll(() => {
@@ -80,6 +82,7 @@ describe('fixture extraction', () => {
         'system_permissions',
         'application_tab_access',
         'sharing_owd_rules',
+        'roles_public_groups',
       ],
       includeInactiveUsers: true,
       outputFormat: 'both',
@@ -116,6 +119,12 @@ describe('fixture extraction', () => {
     expect(col('SELECT DISTINCT sobject_type FROM perm_field WHERE run_id = ?')).toEqual(['Account']);
     expect(col('SELECT DISTINCT permission_set_id FROM perm_system WHERE run_id = ?')).toEqual(['0PS000000000002AAA']);
     expect(col('SELECT qualified_api_name FROM sharing_owd WHERE run_id = ?')).toEqual(['Account']);
+    expect(col('SELECT group_name FROM user_public_groups WHERE run_id = ? ORDER BY group_name')).toEqual([
+      'All Staff',
+      'Revenue Org',
+      'Sales Leadership',
+    ]);
+    expect(col('SELECT DISTINCT user_id FROM user_public_groups WHERE run_id = ?')).toEqual(['005000000000002AAA']);
 
     const sea = getDb()
       .prepare('SELECT parent_id, setup_entity_type, setup_entity_name FROM perm_setup_entity WHERE run_id = ? ORDER BY parent_id')
@@ -141,6 +150,12 @@ describe('fixture extraction', () => {
       verified: number;
     }>;
     expect(files.some((f) => f.filename === 'scope.csv' && f.verified === 1)).toBe(true);
+    for (const name of ['public_groups.csv', 'public_group_membership.csv']) {
+      expect(files.some((f) => f.filename === name && f.verified === 1)).toBe(true);
+    }
+    const groupsCsv = fs.readFileSync(path.join(runOutputDir(runId), 'public_groups.csv'), 'utf8').slice(1).split('\r\n');
+    expect(groupsCsv[0]).toBe('Name,Developer Name,ID,Source Channel,Extraction Status');
+    expect(groupsCsv.slice(1, -1).map((l) => l.split(',')[0]).sort()).toEqual(['All Staff', 'Revenue Org', 'Sales Leadership']);
 
     const fullRun = getDb()
       .prepare(`SELECT id FROM runs WHERE id NOT IN (SELECT run_id FROM run_scope) AND status LIKE 'Completed%' LIMIT 1`)

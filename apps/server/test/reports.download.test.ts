@@ -33,6 +33,7 @@ const OBJECT_HEADERS = [
 describe('report formatting and downloads', () => {
   let app: FastifyInstance;
   let cookie: string;
+  let csrf: string;
   let runId: string;
 
   beforeAll(async () => {
@@ -69,6 +70,7 @@ describe('report formatting and downloads', () => {
       payload: { password: 'test-password-1', confirmPassword: 'test-password-1' },
     });
     expect(res.statusCode).toBe(200);
+    csrf = res.json().csrfToken;
     const setCookie = res.headers['set-cookie'];
     cookie = String(Array.isArray(setCookie) ? setCookie[0] : setCookie).split(';')[0];
   }, 60_000);
@@ -85,7 +87,7 @@ describe('report formatting and downloads', () => {
 
   it('serves the workbook as an xlsx attachment with readable, styled tables', async () => {
     const xlsx = files().find((f) => f.kind === 'xlsx')!;
-    expect(xlsx.filename).toMatch(/_permission_inventory_\d{8}_\d{4}\.xlsx$/);
+    expect(xlsx.filename).toMatch(/_permission_inventory_\d{8}_\d{6}\.xlsx$/);
     const res = await download(xlsx.id);
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe(XLSX_TYPE);
@@ -139,7 +141,7 @@ describe('report formatting and downloads', () => {
 
   it('serves the CSV bundle as a zip attachment', async () => {
     const zip = files().find((f) => f.kind === 'zip')!;
-    expect(zip.filename).toMatch(/_permission_inventory_\d{8}_\d{4}_csv\.zip$/);
+    expect(zip.filename).toMatch(/_permission_inventory_\d{8}_\d{6}_csv\.zip$/);
     const res = await download(zip.id);
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('application/zip');
@@ -157,17 +159,100 @@ describe('report formatting and downloads', () => {
     const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}/data/object/csv`, headers: { cookie } });
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('text/csv; charset=utf-8');
-    expect(res.headers['content-disposition']).toContain(`filename="object_${runId}.csv"`);
+    expect(res.headers['content-disposition']).toMatch(/filename="run_object_\d{8}_\d{6}\.csv"/);
     const lines = res.rawPayload.toString('utf8').slice(1).split('\r\n').filter(Boolean);
     const total = (getDb().prepare('SELECT COUNT(*) AS c FROM perm_object WHERE run_id = ?').get(runId) as { c: number }).c;
     expect(lines[0].startsWith('Permission Set ID,Permission Set Name,Object,Create')).toBe(true);
     expect(lines.length).toBe(total + 1);
+
+    const picked = await app.inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/data/object/csv?columns=sobject_type,permissions_read,run_id`,
+      headers: { cookie },
+    });
+    expect(picked.rawPayload.toString('utf8').slice(1).split('\r\n')[0]).toBe('Object,Read');
+  });
+
+  it('leaves empty sheets out of the workbook and CSV bundle and lists them in the Read Me', async () => {
+    const xlsx = files().find((f) => f.kind === 'xlsx')!;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await download(xlsx.id)).rawPayload as unknown as ArrayBuffer);
+    const names = wb.worksheets.map((w) => w.name);
+    expect(names).not.toContain('Sharing Rules and Configuration');
+    for (const ws of wb.worksheets) {
+      if (ws.name !== 'Read Me and Extraction Summary') expect(ws.rowCount, ws.name).toBeGreaterThan(1);
+    }
+    const readme = wb.getWorksheet('Read Me and Extraction Summary')!.getSheetValues().flat();
+    expect(readme).toEqual(expect.arrayContaining(['Not Included (no rows in this run)', 'Sharing Rules and Configuration']));
+    expect(files().some((f) => f.filename === 'sharing_rules_and_configuration.csv')).toBe(false);
+    expect(files().filter((f) => f.kind === 'csv').every((f) => (f as FileRow & { row_count: number }).row_count > 0)).toBe(true);
+  });
+
+  it('reports profile-level permissions by profile name', async () => {
+    const xlsx = files().find((f) => f.kind === 'xlsx')!;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await download(xlsx.id)).rawPayload as unknown as ArrayBuffer);
+    const ws = wb.getWorksheet('Profile Object Permissions')!;
+    expect((ws.getRow(1).values as unknown[]).slice(1, 4)).toEqual(['Profile Name', 'User License', 'Object']);
+    expect(ws.getRow(2).getCell(1).value).toBe('System Administrator');
+    expect(ws.getRow(2).getCell(9).value).toBe('TRUE');
+    expect(wb.getWorksheet('Profile Field-Level Security')!.getRow(2).getCell(1).value).toBe('System Administrator');
+    expect(wb.getWorksheet('Profile System Permissions')!.rowCount).toBeGreaterThan(1);
+
+    const tab = await app.inject({ method: 'GET', url: `/api/runs/${runId}/data/profileObject`, headers: { cookie } });
+    expect(tab.json().rows[0]).toMatchObject({ profile_name: 'System Administrator', sobject_type: 'Account' });
+    expect(tab.json().rows[0]).not.toHaveProperty('row_key');
+  });
+
+  it('lists exportable sheets with row counts and readable column labels', async () => {
+    const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}/export-sheets`, headers: { cookie } });
+    const sheets = res.json().sheets as Array<{ key: string; rowCount: number; columns: Array<{ name: string; label: string }> }>;
+    const obj = sheets.find((s) => s.key === 'object_permissions')!;
+    expect(obj.rowCount).toBeGreaterThan(0);
+    expect(obj.columns[2]).toEqual({ name: 'sobject_type', label: 'Object' });
+    expect(sheets.find((s) => s.key === 'sharing_rules_and_configuration')!.rowCount).toBe(0);
+  });
+
+  it('builds a custom export with only the selected sheets and columns', async () => {
+    const post = (body: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url: `/api/runs/${runId}/exports`, headers: { cookie, 'x-spi-csrf': csrf }, payload: body });
+    const selection = {
+      format: 'xlsx',
+      sheets: [
+        { key: 'object_permissions', columns: ['permission_set_name', 'sobject_type', 'permissions_read'] },
+        { key: 'sharing_rules_and_configuration', columns: ['label'] },
+      ],
+    };
+    const res = await post(selection);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().omitted).toEqual(['Sharing Rules and Configuration']);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await download(res.json().fileId)).rawPayload as unknown as ArrayBuffer);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['Read Me and Extraction Summary', 'Object Permissions']);
+    expect((wb.getWorksheet('Object Permissions')!.getRow(1).values as unknown[]).slice(1)).toEqual(['Permission Set Name', 'Object', 'Read']);
+
+    const again = await post(selection);
+    expect(again.json().filename).not.toBe(res.json().filename);
+
+    const csv = await post({ format: 'csv', sheets: [{ key: 'object_permissions', columns: ['sobject_type'] }] });
+    expect(csv.json().filename).toMatch(/_selected_object_permissions\.csv$/);
+    expect((await download(csv.json().fileId)).rawPayload.toString('utf8').slice(1).split('\r\n')[0]).toBe('Object');
+
+    const zip = await post({ format: 'zip', sheets: [{ key: 'object_permissions', columns: ['sobject_type'] }], includeScope: true });
+    expect(zip.json().filename).toMatch(/_selected_csv\.zip$/);
+    expect((await download(zip.json().fileId)).rawPayload.subarray(0, 2).toString('latin1')).toBe('PK');
+
+    expect((await post({ format: 'xlsx', sheets: [{ key: 'object_permissions', columns: ['nope'] }] })).statusCode).toBe(400);
+    expect((await post({ format: 'xlsx', sheets: [{ key: 'sharing_rules_and_configuration', columns: ['label'] }] })).statusCode).toBe(400);
+    const registered = files().map((f) => f.filename.toLowerCase());
+    expect(new Set(registered).size).toBe(registered.length);
   });
 
   it('writes a valid styled workbook in streaming mode for large datasets', async () => {
     const before = new Set(files().map((f) => f.id));
     await generateReports(runId, 'xlsx', { tableModeMaxRows: 0 });
     const xlsx = files().find((f) => f.kind === 'xlsx' && !before.has(f.id))!;
+    expect(files().filter((f) => f.kind === 'xlsx' && f.filename === xlsx.filename)).toHaveLength(1);
     const res = await download(xlsx.id);
     expect(res.statusCode).toBe(200);
     const wb = new ExcelJS.Workbook();

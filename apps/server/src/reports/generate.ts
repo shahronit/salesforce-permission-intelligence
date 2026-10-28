@@ -3,10 +3,11 @@ import path from 'node:path';
 import archiver from 'archiver';
 import ExcelJS from 'exceljs';
 import { DATA_DICTIONARY, columnLabel, columnLabels } from '@spi/shared';
-import { getDb, nowIso } from '../db/client.js';
+import { getDb, newId, nowIso } from '../db/client.js';
 import { getRunScope } from '../jobs/scope.js';
-import { registerFile, runOutputDir, verifyFile, writeCsv } from './csvSafe.js';
-import { countRows, flattenPages, pagedRows } from './rows.js';
+import { registerFile, runOutputDir, uniqueFilename, verifyFile, writeCsv } from './csvSafe.js';
+import { flattenPages, pagedRows } from './rows.js';
+import { selectSpecs, sheetSpecs, slug, specParams, specRowCount, type SheetSelection, type SheetSpec } from './sheets.js';
 
 const EXCEL_MAX = 1_048_575;
 /** Workbooks at or below this many rows are built in memory so every sheet can be a real Excel table. */
@@ -16,6 +17,7 @@ const STYLED_SHEET_MAX_ROWS = 100_000;
 const WIDTH_SAMPLE_ROWS = 1_000;
 const MIN_WIDTH = 10;
 const MAX_WIDTH = 60;
+const SHEET_NAME_MAX = 31;
 
 const WRAP_COLUMNS = new Set([
   'description',
@@ -37,21 +39,11 @@ const KEY_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { a
 const THIN: Partial<ExcelJS.Border> = { style: 'thin', color: { argb: 'FFC9D3E0' } };
 const BORDER: Partial<ExcelJS.Borders> = { top: THIN, left: THIN, bottom: THIN, right: THIN };
 
-type SheetSpec = {
-  name: string;
-  category: string;
-  description: string;
-  table: string;
-  columns: string[];
-  /** SQL condition; every `?` is bound to the run id. */
-  where: string;
-};
-
 type Mode = 'table' | 'stream';
 
 type DataSheet = {
-  name: string;
-  tableName: string;
+  /** Worksheet names; more than one when the data exceeds Excel's row limit. */
+  names: string[];
   columns: string[];
   labels: string[];
   rowCount: number;
@@ -60,139 +52,26 @@ type DataSheet = {
 };
 
 type RunInfo = {
+  name: string | null;
   org_id: string;
   org_name: string;
   environment_label: string;
+  environment_alias: string | null;
   started_at: string;
 };
 
-const RUN_WHERE = 'run_id = ?';
+type Plan = { spec: SheetSpec; rowCount: number };
 
-function sheets(): SheetSpec[] {
-  return [
-    {
-      name: 'Persona Definitions',
-      category: 'personas',
-      description: 'Personas defined in the app and how they map to Salesforce users.',
-      table: 'personas',
-      columns: ['id', 'name', 'description', 'business_role', 'mapping_criteria', 'mapping_status', 'mapping_source', 'last_validated_at'],
-      where: '1 = 1',
-    },
-    {
-      name: 'Persona-to-User Mapping',
-      category: 'persona_mappings',
-      description: 'Users, profiles, or permission sets mapped to each persona for this run.',
-      table: 'persona_mappings',
-      columns: ['id', 'persona_id', 'subject_type', 'subject_id', 'subject_name', 'status', 'source', 'run_id'],
-      where: 'run_id = ? OR run_id IS NULL',
-    },
-    {
-      name: 'Permission Set Inventory',
-      category: 'permission_sets',
-      description: 'Every permission set and profile-owned permission set with license and assignment count.',
-      table: 'sf_permission_sets',
-      columns: ['id', 'label', 'api_name', 'description', 'namespace', 'license', 'type', 'is_owned_by_profile', 'assignment_count', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Permission Set Assignments',
-      category: 'user_assignments',
-      description: 'Which users hold which permission sets, groups, and profiles.',
-      table: 'sf_ps_assignments',
-      columns: ['id', 'assignee_id', 'assignee_username', 'permission_set_id', 'permission_set_name', 'permission_set_group_id', 'is_profile', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Permission Set Group Components',
-      category: 'permission_set_groups',
-      description: 'Permission sets (including muting sets) contained in each permission set group.',
-      table: 'sf_psg_components',
-      columns: ['id', 'permission_set_group_id', 'permission_set_id', 'permission_set_name', 'is_muting', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Object Permissions',
-      category: 'object_permissions',
-      description: 'Create, Read, Edit, Delete, View All, and Modify All per permission set and object.',
-      table: 'perm_object',
-      columns: ['permission_set_id', 'permission_set_name', 'sobject_type', 'permissions_create', 'permissions_read', 'permissions_edit', 'permissions_delete', 'permissions_view_all', 'permissions_modify_all', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Field-Level Security',
-      category: 'field_level_security',
-      description: 'Field read and edit access per permission set.',
-      table: 'perm_field',
-      columns: ['permission_set_id', 'permission_set_name', 'sobject_type', 'field', 'permissions_read', 'permissions_edit', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Record Type Permissions',
-      category: 'record_type_permissions',
-      description: 'Record type visibility and defaults per profile or permission set.',
-      table: 'perm_record_type',
-      columns: ['source_kind', 'parent_name', 'sobject_type', 'record_type_label', 'developer_name', 'record_type_id', 'visible', 'is_default', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'System Permissions',
-      category: 'system_permissions',
-      description: 'System and user permissions granted by each permission set.',
-      table: 'perm_system',
-      columns: ['permission_set_id', 'permission_set_name', 'permission_name', 'granted', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Apex and Visualforce Access',
-      category: 'apex_class_access',
-      description: 'Apex classes, Visualforce pages, and other setup entities enabled per permission set.',
-      table: 'perm_setup_entity',
-      columns: ['parent_id', 'parent_name', 'setup_entity_type', 'setup_entity_id', 'setup_entity_name', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Sharing Rules and Configuration',
-      category: 'sharing_owd_rules',
-      description: 'Organization-wide defaults (internal and external) per object.',
-      table: 'sharing_owd',
-      columns: ['qualified_api_name', 'label', 'internal_sharing_model', 'external_sharing_model', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Roles Groups Teams Territories',
-      category: 'roles_public_groups',
-      description: 'Role hierarchy entries.',
-      table: 'sf_roles',
-      columns: ['id', 'name', 'developer_name', 'parent_role_id', 'source_channel', 'extraction_status'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Persona-Level Access Assessment',
-      category: 'effective_access',
-      description: 'Assessed effective access per persona, with granting source and limitations.',
-      table: 'effective_access',
-      columns: ['persona_name', 'representative_username', 'resource', 'dimension', 'assessed_result', 'granting_source', 'verification_status', 'limitations', 'variance_note'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Data Quality and Exceptions',
-      category: 'quality',
-      description: 'Warnings and errors raised during extraction.',
-      table: 'exceptions',
-      columns: ['category', 'severity', 'code', 'message', 'detail', 'ts'],
-      where: RUN_WHERE,
-    },
-    {
-      name: 'Coverage Matrix',
-      category: 'coverage',
-      description: 'Per-category retrieval source, record counts, and completeness.',
-      table: 'category_coverage',
-      columns: ['category', 'intended_scope', 'retrieval_source', 'retrieved_count', 'exported_count', 'status', 'completeness', 'exception_detail'],
-      where: RUN_WHERE,
-    },
-  ];
-}
+type Extras = { includeScope: boolean; includeDictionary: boolean };
 
+export type ExportRequest = Extras & {
+  format: 'xlsx' | 'csv' | 'zip';
+  sheets: SheetSelection[];
+};
+
+const README_SHEET = 'Read Me and Extraction Summary';
+const SCOPE_SHEET = 'Scope';
+const DICTIONARY_SHEET = 'Data Dictionary';
 const SCOPE_HEADERS = ['item_type', 'value', 'detail'];
 const DICTIONARY_COLUMNS = ['sheet', 'column', 'api_name', 'type', 'description'];
 
@@ -200,48 +79,166 @@ function dictionaryRows(): unknown[][] {
   return DATA_DICTIONARY.map((d) => [d.sheet, columnLabel(d.name), d.name, d.type, d.description]);
 }
 
-function specParams(spec: SheetSpec, runId: string): unknown[] {
-  return Array.from({ length: (spec.where.match(/\?/g) ?? []).length }, () => runId);
+function specRows(spec: SheetSpec, runId: string, pageSize?: number) {
+  return pagedRows(spec.table, spec.columns, spec.where, specParams(spec, runId), pageSize, spec.rowKey);
 }
 
-function specRows(spec: SheetSpec, runId: string, pageSize?: number) {
-  return pagedRows(spec.table, spec.columns, spec.where, specParams(spec, runId), pageSize);
+function assertRunId(runId: string) {
+  if (!/^run_[0-9a-f-]{36}$/i.test(runId)) throw new Error('Invalid run id');
+}
+
+function loadRun(runId: string): RunInfo | undefined {
+  return getDb()
+    .prepare(
+      `SELECT r.name, r.org_id, r.org_name, r.environment_label, r.started_at, e.alias AS environment_alias
+       FROM runs r LEFT JOIN environments e ON e.id = r.environment_id WHERE r.id = ?`,
+    )
+    .get(runId) as RunInfo | undefined;
+}
+
+/** Splits specs into sheets that have rows and sheets left out because this run has no rows for them. */
+function planSheets(runId: string, specs: SheetSpec[]) {
+  const plans: Plan[] = [];
+  const omitted: SheetSpec[] = [];
+  for (const spec of specs) {
+    const rowCount = specRowCount(spec, runId);
+    if (rowCount > 0) plans.push({ spec, rowCount });
+    else omitted.push(spec);
+  }
+  return { plans, omitted };
 }
 
 export async function generateReports(runId: string, kind: 'xlsx' | 'csv', opts: { tableModeMaxRows?: number } = {}) {
-  if (!/^run_[0-9a-f-]{36}$/i.test(runId)) throw new Error('Invalid run id');
+  assertRunId(runId);
   const dir = runOutputDir(runId);
-  const run = getDb().prepare('SELECT * FROM runs WHERE id = ?').get(runId) as RunInfo;
-  const specs = sheets();
+  const run = loadRun(runId);
+  if (!run) throw new Error('Run not found');
+  const { plans, omitted } = planSheets(runId, sheetSpecs());
+  const base = fileBase(run);
+  const extras = { includeScope: true, includeDictionary: true };
   if (kind === 'csv') {
-    const csvFiles: string[] = [];
-    const scopeFile = path.join(dir, 'scope.csv');
-    const scopeInfo = await writeCsv(scopeFile, columnLabels(SCOPE_HEADERS), scopeRows(runId));
-    registerFile(runId, 'csv', 'scope.csv', 'scope.csv', scopeInfo.rows, scopeInfo.bytes, scopeInfo.sha256, 'scope');
-    csvFiles.push(scopeFile);
-    for (const spec of specs) {
-      const file = path.join(dir, `${slug(spec.name)}.csv`);
-      const info = await writeCsv(file, columnLabels(spec.columns), flattenPages(specRows(spec, runId)));
-      registerFile(runId, 'csv', `${slug(spec.name)}.csv`, path.relative(dir, file), info.rows, info.bytes, info.sha256, spec.category);
-      csvFiles.push(file);
-    }
-    const dictFile = path.join(dir, 'data_dictionary.csv');
-    const dictInfo = await writeCsv(dictFile, columnLabels(DICTIONARY_COLUMNS), dictionaryRows());
-    registerFile(runId, 'csv', 'data_dictionary.csv', 'data_dictionary.csv', dictInfo.rows, dictInfo.bytes, dictInfo.sha256, 'dictionary');
-    csvFiles.push(dictFile);
-    await zipFiles(runId, dir, `${fileBase(run)}_csv.zip`, csvFiles);
+    const taken = new Set<string>();
+    const files = await writeCsvSet(runId, dir, plans, extras, taken, true);
+    const zipName = uniqueFilename(runId, dir, `${base}_csv.zip`, taken);
+    const info = await zipInto(path.join(dir, zipName), files);
+    registerFile(runId, 'zip', zipName, zipName, files.length, info.bytes, info.sha256, 'zip', false);
     return;
   }
-  await writeWorkbook(runId, dir, run, specs, opts.tableModeMaxRows ?? TABLE_MODE_MAX_ROWS);
+  const filename = uniqueFilename(runId, dir, `${base}.xlsx`);
+  const totalRows = await writeWorkbook(runId, path.join(dir, filename), run, plans, omitted, extras, opts.tableModeMaxRows ?? TABLE_MODE_MAX_ROWS);
+  const info = await verifyFile(path.join(dir, filename), totalRows);
+  registerFile(runId, 'xlsx', filename, filename, info.rows, info.bytes, info.sha256, 'workbook');
 }
 
-async function writeWorkbook(runId: string, dir: string, run: RunInfo, specs: SheetSpec[], tableModeMaxRows: number) {
-  const file = path.join(dir, `${fileBase(run)}.xlsx`);
-  const scope = scopeRows(runId);
-  const dictionary = dictionaryRows();
-  const plans = specs.map((spec) => ({ spec, rowCount: countRows(spec.table, spec.where, specParams(spec, runId)) }));
+/**
+ * Builds an on-demand export with only the selected sheets and columns. Sheets with no rows are left out.
+ * One sheet as CSV gives a single CSV file; several give a ZIP of CSV files.
+ */
+export async function generateCustomExport(runId: string, req: ExportRequest, opts: { tableModeMaxRows?: number } = {}) {
+  assertRunId(runId);
+  const run = loadRun(runId);
+  if (!run) throw Object.assign(new Error('Run not found'), { statusCode: 404 });
+  const { plans, omitted } = planSheets(runId, selectSpecs(req.sheets));
+  if (!plans.length) {
+    throw Object.assign(new Error('None of the selected sheets have rows in this run, so there is nothing to download.'), { statusCode: 400 });
+  }
+  const dir = path.join(runOutputDir(runId), 'exports');
+  fs.mkdirSync(dir, { recursive: true });
+  const base = `${fileBase(run, new Date())}_selected`;
+  const omittedNames = omitted.map((s) => s.name);
+
+  if (req.format === 'xlsx') {
+    const filename = uniqueFilename(runId, dir, `${base}.xlsx`);
+    const file = path.join(dir, filename);
+    const totalRows = await writeWorkbook(runId, file, run, plans, omitted, req, opts.tableModeMaxRows ?? TABLE_MODE_MAX_ROWS);
+    const info = await verifyFile(file, totalRows);
+    const fileId = registerFile(runId, 'xlsx', filename, `exports/${filename}`, info.rows, info.bytes, info.sha256, 'custom_export', false);
+    return { fileId, filename, sheets: plans.length, rows: totalRows, omitted: omittedNames };
+  }
+
+  if (req.format === 'csv' && plans.length === 1 && !req.includeScope && !req.includeDictionary) {
+    const { spec } = plans[0];
+    const filename = uniqueFilename(runId, dir, `${base}_${slug(spec.name)}.csv`);
+    const info = await writeCsv(path.join(dir, filename), columnLabels(spec.columns), flattenPages(specRows(spec, runId)));
+    const fileId = registerFile(runId, 'csv', filename, `exports/${filename}`, info.rows, info.bytes, info.sha256, 'custom_export', false);
+    return { fileId, filename, sheets: 1, rows: info.rows, omitted: omittedNames };
+  }
+
+  const tmp = path.join(dir, `tmp_${newId()}`);
+  try {
+    const files = await writeCsvSet(runId, tmp, plans, req, new Set(), false);
+    const filename = uniqueFilename(runId, dir, `${base}_csv.zip`);
+    const info = await zipInto(path.join(dir, filename), files);
+    const rows = plans.reduce((n, p) => n + p.rowCount, 0);
+    const fileId = registerFile(runId, 'zip', filename, `exports/${filename}`, files.length, info.bytes, info.sha256, 'custom_export', false);
+    return { fileId, filename, sheets: plans.length, rows, omitted: omittedNames };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+type CsvEntry = { path: string; name: string };
+
+async function writeCsvSet(runId: string, dir: string, plans: Plan[], extras: Extras, taken: Set<string>, register: boolean) {
+  fs.mkdirSync(dir, { recursive: true });
+  const out: CsvEntry[] = [];
+  const write = async (name: string, headers: string[], rows: Iterable<unknown[]>, category: string) => {
+    const filename = register ? uniqueFilename(runId, dir, name, taken) : uniqueLocal(name, taken);
+    const file = path.join(dir, filename);
+    const info = await writeCsv(file, headers, rows);
+    if (register) registerFile(runId, 'csv', filename, filename, info.rows, info.bytes, info.sha256, category);
+    out.push({ path: file, name: filename });
+  };
+  if (extras.includeScope) await write('scope.csv', columnLabels(SCOPE_HEADERS), scopeRows(runId), 'scope');
+  for (const { spec } of plans) {
+    await write(`${slug(spec.name)}.csv`, columnLabels(spec.columns), flattenPages(specRows(spec, runId)), spec.category);
+  }
+  if (extras.includeDictionary) await write('data_dictionary.csv', columnLabels(DICTIONARY_COLUMNS), dictionaryRows(), 'dictionary');
+  return out;
+}
+
+function uniqueLocal(name: string, taken: Set<string>) {
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  for (let n = 1; ; n++) {
+    const candidate = n === 1 ? name : `${stem}_${n}${ext}`;
+    if (!taken.has(candidate.toLowerCase())) {
+      taken.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+}
+
+/** Excel sheet names are unique case-insensitively and at most 31 characters. */
+function allocateSheetNames(plans: Plan[], reserved: string[]) {
+  const used = new Set(reserved.map((n) => n.toLowerCase()));
+  const take = (name: string) => {
+    for (let n = 1; ; n++) {
+      const suffix = n === 1 ? '' : ` (${n})`;
+      const candidate = name.slice(0, SHEET_NAME_MAX - suffix.length) + suffix;
+      if (!used.has(candidate.toLowerCase())) {
+        used.add(candidate.toLowerCase());
+        return candidate;
+      }
+    }
+  };
+  return plans.map((p) => partNames(p.spec.name, p.rowCount).map(take));
+}
+
+async function writeWorkbook(
+  runId: string,
+  file: string,
+  run: RunInfo,
+  plans: Plan[],
+  omitted: SheetSpec[],
+  extras: Extras,
+  tableModeMaxRows: number,
+) {
+  const scope = extras.includeScope ? scopeRows(runId) : [];
+  const dictionary = extras.includeDictionary ? dictionaryRows() : [];
   const totalRows = plans.reduce((n, p) => n + p.rowCount, 0);
   const mode: Mode = totalRows + scope.length + dictionary.length <= tableModeMaxRows ? 'table' : 'stream';
+  const sheetNames = allocateSheetNames(plans, [README_SHEET, SCOPE_SHEET, DICTIONARY_SHEET]);
 
   const wb: ExcelJS.Workbook =
     mode === 'table'
@@ -250,34 +247,37 @@ async function writeWorkbook(runId: string, dir: string, run: RunInfo, specs: Sh
   wb.creator = 'Salesforce Permission Intelligence Agent';
   wb.created = new Date();
 
-  const contents: Array<{ sheet: string; description: string; rows: number }> = [
-    { sheet: 'Scope', description: 'Users, permission sets, and app that limited this extraction.', rows: scope.length },
-  ];
-  for (const p of plans) {
-    const names = partNames(p.spec.name, p.rowCount);
+  const contents: Array<{ sheet: string; description: string; rows: number }> = [];
+  if (extras.includeScope) {
+    contents.push({ sheet: SCOPE_SHEET, description: 'Users, permission sets, and app that limited this extraction.', rows: scope.length });
+  }
+  plans.forEach((p, idx) => {
+    const names = sheetNames[idx];
     names.forEach((sheet, i) => {
       const rows = names.length === 1 ? p.rowCount : Math.min(EXCEL_MAX, p.rowCount - i * EXCEL_MAX);
       const description = names.length === 1 ? p.spec.description : `${p.spec.description} (part ${i + 1} of ${names.length})`;
       contents.push({ sheet, description, rows });
     });
-  }
-  contents.push({ sheet: 'Data Dictionary', description: 'Column definitions, API names, and value types.', rows: dictionary.length });
-
-  writeReadme(wb, mode, runId, run, totalRows, contents);
-
-  await writeDataSheet(wb, mode, {
-    name: 'Scope',
-    tableName: 'tbl_scope',
-    columns: SCOPE_HEADERS,
-    labels: columnLabels(SCOPE_HEADERS),
-    rowCount: scope.length,
-    rows: [scope],
-    sample: scope,
   });
-  for (const { spec, rowCount } of plans) {
+  if (extras.includeDictionary) {
+    contents.push({ sheet: DICTIONARY_SHEET, description: 'Column definitions, API names, and value types.', rows: dictionary.length });
+  }
+
+  writeReadme(wb, mode, runId, run, totalRows, contents, omitted);
+
+  if (extras.includeScope) {
     await writeDataSheet(wb, mode, {
-      name: spec.name,
-      tableName: `tbl_${slug(spec.name)}`,
+      names: [SCOPE_SHEET],
+      columns: SCOPE_HEADERS,
+      labels: columnLabels(SCOPE_HEADERS),
+      rowCount: scope.length,
+      rows: [scope],
+      sample: scope,
+    });
+  }
+  for (const [idx, { spec, rowCount }] of plans.entries()) {
+    await writeDataSheet(wb, mode, {
+      names: sheetNames[idx],
       columns: spec.columns,
       labels: columnLabels(spec.columns),
       rowCount,
@@ -285,20 +285,20 @@ async function writeWorkbook(runId: string, dir: string, run: RunInfo, specs: Sh
       sample: specRows(spec, runId, WIDTH_SAMPLE_ROWS).next().value ?? [],
     });
   }
-  await writeDataSheet(wb, mode, {
-    name: 'Data Dictionary',
-    tableName: 'tbl_data_dictionary',
-    columns: DICTIONARY_COLUMNS,
-    labels: columnLabels(DICTIONARY_COLUMNS),
-    rowCount: dictionary.length,
-    rows: [dictionary],
-    sample: dictionary,
-  });
+  if (extras.includeDictionary) {
+    await writeDataSheet(wb, mode, {
+      names: [DICTIONARY_SHEET],
+      columns: DICTIONARY_COLUMNS,
+      labels: columnLabels(DICTIONARY_COLUMNS),
+      rowCount: dictionary.length,
+      rows: [dictionary],
+      sample: dictionary,
+    });
+  }
 
   if (mode === 'table') await wb.xlsx.writeFile(file);
   else await (wb as ExcelJS.stream.xlsx.WorkbookWriter).commit();
-  const info = await verifyFile(file, totalRows);
-  registerFile(runId, 'xlsx', path.basename(file), path.basename(file), info.rows, info.bytes, info.sha256, 'workbook');
+  return totalRows;
 }
 
 function writeReadme(
@@ -308,8 +308,9 @@ function writeReadme(
   run: RunInfo,
   totalRows: number,
   contents: Array<{ sheet: string; description: string; rows: number }>,
+  omitted: SheetSpec[],
 ) {
-  const ws = wb.addWorksheet('Read Me and Extraction Summary', {
+  const ws = wb.addWorksheet(README_SHEET, {
     views: [{ showGridLines: false }],
     properties: { tabColor: { argb: BRAND } },
   });
@@ -329,7 +330,8 @@ function writeReadme(
 
   sectionHeader(add(['Extraction Summary', 'Value']));
   const summary: Array<[string, unknown]> = [
-    ['Environment', run.environment_label],
+    ['Run Name', run.name ?? ''],
+    ['Environment', run.environment_alias ? `${run.environment_alias} (${run.environment_label})` : run.environment_label],
     ['Organization', run.org_name],
     ['Organization ID', run.org_id],
     ['Extraction Run ID', runId],
@@ -363,6 +365,19 @@ function writeReadme(
   }
   add([]).commit();
 
+  if (omitted.length) {
+    sectionHeader(add(['Not Included (no rows in this run)', 'Why']));
+    for (const s of omitted) {
+      const row = add([
+        s.name,
+        'No rows were exported for this sheet. Check the Coverage Matrix: the category may not have been selected, may be outside the scope, or may have failed. No rows does not mean no access.',
+      ]);
+      keyValueRow(row);
+      row.commit();
+    }
+    add([]).commit();
+  }
+
   sectionHeader(add(['Value', 'Meaning']));
   const legend: Array<[string, string]> = [
     ['TRUE', 'Granted or enabled, as returned by Salesforce.'],
@@ -387,7 +402,7 @@ function writeReadme(
 }
 
 async function writeDataSheet(wb: ExcelJS.Workbook, mode: Mode, sheet: DataSheet) {
-  const names = partNames(sheet.name, sheet.rowCount);
+  const names = sheet.names;
   const widths = columnWidths(sheet.labels, sheet.sample);
   const open = (name: string) => {
     const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', xSplit: 0, ySplit: 1 }] });
@@ -424,7 +439,7 @@ async function writeDataSheet(wb: ExcelJS.Workbook, mode: Mode, sheet: DataSheet
     const rows: unknown[][] = [];
     for (const page of sheet.rows) for (const r of page) rows.push(r);
     ws.addTable({
-      name: sheet.tableName,
+      name: `tbl_${slug(names[0])}`,
       ref: 'A1',
       headerRow: true,
       totalsRow: false,
@@ -501,10 +516,10 @@ function columnWidths(labels: string[], sample: unknown[][]): number[] {
 
 function partNames(name: string, rowCount: number): string[] {
   const parts = Math.max(1, Math.ceil(rowCount / EXCEL_MAX));
-  if (parts === 1) return [name.slice(0, 31)];
+  if (parts === 1) return [name.slice(0, SHEET_NAME_MAX)];
   return Array.from({ length: parts }, (_, i) => {
     const suffix = ` (${i + 1})`;
-    return name.slice(0, 31 - suffix.length) + suffix;
+    return name.slice(0, SHEET_NAME_MAX - suffix.length) + suffix;
   });
 }
 
@@ -527,19 +542,22 @@ export function scopeRows(runId: string): unknown[][] {
   return rows;
 }
 
-function slug(name: string) {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+/** `<run name>_<environment>_permission_inventory_<yyyymmdd_hhmmss>`, safe on every OS. */
+function fileBase(run: RunInfo, at?: Date) {
+  const part = (s: string | null | undefined, max = 40) =>
+    (s ?? '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, max).replace(/_$/, '');
+  const started = at ?? (run.started_at ? new Date(run.started_at) : new Date());
+  const stamp = (Number.isNaN(started.getTime()) ? new Date() : started)
+    .toISOString()
+    .slice(0, 19)
+    .replace(/[-:]/g, '')
+    .replace('T', '_');
+  const name = part(run.name, 60) || part(run.org_name);
+  const env = part(run.environment_alias) || part(run.environment_label) || 'org';
+  return [name, env, 'permission_inventory', stamp].filter(Boolean).join('_');
 }
 
-function fileBase(run: RunInfo) {
-  const part = (s: string | null | undefined) => (s ?? '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40);
-  const started = run.started_at ? new Date(run.started_at) : new Date();
-  const stamp = (Number.isNaN(started.getTime()) ? new Date() : started).toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '_');
-  return [part(run.org_name), part(run.environment_label) || 'org', 'permission_inventory', stamp].filter(Boolean).join('_');
-}
-
-async function zipFiles(runId: string, dir: string, zipName: string, files: string[]) {
-  const zipPath = path.join(dir, zipName);
+async function zipInto(zipPath: string, files: CsvEntry[]) {
   await new Promise<void>((resolve, reject) => {
     const output = fs.createWriteStream(zipPath);
     const archive = archiver('zip', { zlib: { level: 9 } });
@@ -547,9 +565,8 @@ async function zipFiles(runId: string, dir: string, zipName: string, files: stri
     output.on('error', reject);
     archive.on('error', reject);
     archive.pipe(output);
-    for (const f of files) archive.file(f, { name: path.basename(f) });
-    archive.finalize();
+    for (const f of files) archive.file(f.path, { name: f.name });
+    void archive.finalize();
   });
-  const info = await verifyFile(zipPath, files.length);
-  registerFile(runId, 'zip', zipName, zipName, info.rows, info.bytes, info.sha256, 'zip');
+  return verifyFile(zipPath, files.length);
 }

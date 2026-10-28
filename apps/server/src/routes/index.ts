@@ -1,23 +1,39 @@
 import type { FastifyInstance } from 'fastify';
-import { EXTRACTION_CATEGORIES, STAGES, columnLabels, comparisonCreateSchema, personaSchema, runConfigSchema, scheduleSchema } from '@spi/shared';
+import {
+  EXTRACTION_CATEGORIES,
+  STAGES,
+  columnLabels,
+  comparisonCreateSchema,
+  exportRequestSchema,
+  personaSchema,
+  runConfigSchema,
+  runNameSchema,
+  scheduleSchema,
+} from '@spi/shared';
 import { getDb, nowIso, newId } from '../db/client.js';
 import { audit } from '../auth.js';
 import { buildCapabilityReport, getGateway } from '../salesforce/gateway.js';
 import { getConnectJob, saveVerifiedEnvironment, startWebLogin } from '../salesforce/orgLogin.js';
-import { getAppScope, getUserPermissionSets, listApps, searchUsers } from '../salesforce/scopeLookups.js';
-import { createRun, requestCancel } from '../jobs/runner.js';
+import { getAppScope, getUserPermissionSets, getUserPublicGroups, listApps, searchUsers } from '../salesforce/scopeLookups.js';
+import { createRun, newBatchId, requestCancel } from '../jobs/runner.js';
 import { getRunScope } from '../jobs/scope.js';
 import { startSchedule, stopSchedule } from '../scheduler.js';
-import { compareRuns } from '../analysis/comparison.js';
+import { compareRuns, comparisonSummary } from '../analysis/comparison.js';
 import { config, runDir } from '../config.js';
 import { csvLine } from '../reports/csvSafe.js';
+import { exportComparison } from '../reports/comparisonExport.js';
 import { downloadHeaders } from '../reports/download.js';
+import { generateCustomExport } from '../reports/generate.js';
 import { pagedRows, tableColumns } from '../reports/rows.js';
+import { exportableSheets } from '../reports/sheets.js';
+import { registerValidationRoutes } from './validations.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
 
 export function registerRoutes(app: FastifyInstance) {
+  registerValidationRoutes(app);
+
   app.get('/api/health', async () => ({
     ok: true,
     fixture: config.gateway === 'fixture' || config.isTest,
@@ -162,6 +178,17 @@ export function registerRoutes(app: FastifyInstance) {
     }),
   );
 
+  app.get('/api/environments/:id/users/public-groups', async (req, reply) =>
+    scopeLookup(req, reply, async (alias, envId) => {
+      const raw = (req.query as { userIds?: string }).userIds ?? '';
+      const userIds = raw.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);
+      if (!userIds.length) throw Object.assign(new Error('Select at least one user'), { statusCode: 400 });
+      const result = await getUserPublicGroups(await getGateway(), alias, userIds);
+      audit('scope.user_public_groups', envId, `${userIds.length} user(s), ${result.groups.length} group(s)`);
+      return result;
+    }),
+  );
+
   app.get('/api/environments/:id/apps', async (req, reply) =>
     scopeLookup(req, reply, async (alias) => ({ apps: await listApps(await getGateway(), alias) })),
   );
@@ -204,9 +231,10 @@ export function registerRoutes(app: FastifyInstance) {
     const parsed = runConfigSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
     const ids: string[] = [];
+    const batchId = parsed.data.compareEnvironments && parsed.data.environmentIds.length > 1 ? newBatchId() : null;
     try {
       for (const envId of parsed.data.environmentIds) {
-        ids.push(createRun(envId, parsed.data));
+        ids.push(createRun(envId, parsed.data, 'local-operator', batchId));
       }
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode ?? 500;
@@ -215,11 +243,11 @@ export function registerRoutes(app: FastifyInstance) {
     return { runIds: ids };
   });
 
-  app.get('/api/runs', async () => getDb().prepare('SELECT * FROM runs ORDER BY created_at DESC').all());
+  app.get('/api/runs', async () => getDb().prepare(`${RUN_SELECT} ORDER BY r.created_at DESC`).all());
 
   app.get('/api/runs/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    const run = getDb().prepare('SELECT * FROM runs WHERE id = ?').get(id);
+    const run = getDb().prepare(`${RUN_SELECT} WHERE r.id = ?`).get(id);
     if (!run) return reply.code(404).send({ error: 'Not found' });
     const stages = getDb().prepare('SELECT * FROM run_stages WHERE run_id = ?').all(id);
     const coverage = getDb().prepare('SELECT * FROM category_coverage WHERE run_id = ?').all(id);
@@ -258,6 +286,36 @@ export function registerRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  app.patch('/api/runs/:id', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const parsed = runNameSchema.min(1).safeParse((req.body as { name?: unknown })?.name);
+    if (!parsed.success) return reply.code(400).send({ error: 'Enter a run name of 1 to 120 characters.' });
+    const res = getDb().prepare('UPDATE runs SET name = ? WHERE id = ?').run(parsed.data, id);
+    if (!res.changes) return reply.code(404).send({ error: 'Not found' });
+    audit('run.rename', id, parsed.data);
+    return { ok: true };
+  });
+
+  app.get('/api/runs/:id/export-sheets', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!getDb().prepare('SELECT 1 FROM runs WHERE id = ?').get(id)) return reply.code(404).send({ error: 'Not found' });
+    return { sheets: exportableSheets(id) };
+  });
+
+  app.post('/api/runs/:id/exports', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const parsed = exportRequestSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Invalid export selection' });
+    try {
+      const result = await generateCustomExport(id, parsed.data);
+      audit('file.custom_export', id, `${result.filename}: ${result.sheets} sheet(s), ${result.rows} row(s)`);
+      return result;
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode ?? 500;
+      return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.get('/api/runs/:id/data/:category', async (req) => {
     const { id, category } = req.params as { id: string; category: string };
     const q = req.query as { page?: string; pageSize?: string; q?: string };
@@ -265,9 +323,10 @@ export function registerRoutes(app: FastifyInstance) {
     const pageSize = Math.min(Number(q.pageSize ?? 50), 200);
     const table = categoryTable(category);
     if (!table) return { rows: [], total: 0 };
+    const columns = tableColumns(table, HIDDEN_COLUMNS);
     const total = (getDb().prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE run_id = ?`).get(id) as { c: number }).c;
     const rows = getDb()
-      .prepare(`SELECT * FROM ${table} WHERE run_id = ? LIMIT ? OFFSET ?`)
+      .prepare(`SELECT ${columns.join(', ')} FROM ${table} WHERE run_id = ? LIMIT ? OFFSET ?`)
       .all(id, pageSize, (page - 1) * pageSize);
     return { rows, total, page, pageSize };
   });
@@ -276,16 +335,25 @@ export function registerRoutes(app: FastifyInstance) {
     const { id, category } = req.params as { id: string; category: string };
     const table = categoryTable(category);
     if (!table) return reply.code(404).send({ error: 'Unknown category' });
-    const run = getDb().prepare('SELECT id FROM runs WHERE id = ?').get(id);
+    const run = getDb().prepare('SELECT id, name FROM runs WHERE id = ?').get(id) as { id: string; name: string | null } | undefined;
     if (!run) return reply.code(404).send({ error: 'Not found' });
-    const columns = tableColumns(table, ['run_id']);
-    const pages = pagedRows(table, columns, 'run_id = ?', [id]);
+    const all = tableColumns(table);
+    const requested = String((req.query as { columns?: string }).columns ?? '')
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+    const visible = all.filter((c) => !HIDDEN_COLUMNS.includes(c));
+    const columns = requested.length ? visible.filter((c) => requested.includes(c)) : visible;
+    if (!columns.length) return reply.code(400).send({ error: 'Select at least one known column' });
+    const pages = pagedRows(table, columns, 'run_id = ?', [id], undefined, all.includes('row_key') ? 'row_key' : 'rowid');
     function* chunks() {
       yield '\uFEFF' + csvLine(columnLabels(columns));
       for (const page of pages) yield page.map(csvLine).join('');
     }
     audit('file.export', id, category);
-    reply.headers(downloadHeaders('csv', `${category}_${id}.csv`));
+    const stem = (run.name ?? 'run').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 60) || 'run';
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_');
+    reply.headers(downloadHeaders('csv', `${stem}_${category}_${stamp}.csv`));
     return reply.send(Readable.from(chunks()));
   });
 
@@ -384,18 +452,54 @@ export function registerRoutes(app: FastifyInstance) {
   app.post('/api/comparisons', async (req, reply) => {
     const parsed = comparisonCreateSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-    const id = compareRuns(parsed.data.productionRunId, parsed.data.sandboxRunId);
-    audit('comparison.create', id);
-    return { id };
+    try {
+      const { productionRunId, sandboxRunId, leftLabel, rightLabel, name } = parsed.data;
+      const id = compareRuns(productionRunId, sandboxRunId, { leftLabel, rightLabel, name });
+      audit('comparison.create', id);
+      return { id };
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode ?? 500;
+      return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
-  app.get('/api/comparisons', async () => getDb().prepare('SELECT * FROM comparisons ORDER BY created_at DESC').all());
+  app.get('/api/comparisons', async () =>
+    getDb()
+      .prepare(
+        `SELECT c.*, (SELECT COUNT(*) FROM comparison_rows x WHERE x.comparison_id = c.id AND x.difference_status NOT IN ('Not compared')) AS difference_count,
+                l.name AS left_run_name, r.name AS right_run_name
+         FROM comparisons c LEFT JOIN runs l ON l.id = c.production_run_id LEFT JOIN runs r ON r.id = c.sandbox_run_id
+         ORDER BY c.created_at DESC`,
+      )
+      .all(),
+  );
 
-  app.get('/api/comparisons/:id', async (req) => {
+  app.get('/api/comparisons/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    const comparison = getDb().prepare('SELECT * FROM comparisons WHERE id = ?').get(id);
-    const rows = getDb().prepare('SELECT * FROM comparison_rows WHERE comparison_id = ?').all(id);
-    return { comparison, rows };
+    const comparison = getDb().prepare('SELECT * FROM comparisons WHERE id = ?').get(id) as
+      | { production_run_id: string; sandbox_run_id: string }
+      | undefined;
+    if (!comparison) return reply.code(404).send({ error: 'Not found' });
+    const rows = getDb().prepare('SELECT * FROM comparison_rows WHERE comparison_id = ? ORDER BY category, difference_status, resource_api_name').all(id);
+    const runs = {
+      left: getDb().prepare(`${RUN_SELECT} WHERE r.id = ?`).get(comparison.production_run_id) ?? null,
+      right: getDb().prepare(`${RUN_SELECT} WHERE r.id = ?`).get(comparison.sandbox_run_id) ?? null,
+    };
+    return { comparison, rows, summary: comparisonSummary(id), runs };
+  });
+
+  app.get('/api/comparisons/:id/export', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const format = (req.query as { format?: string }).format === 'csv' ? 'csv' : 'xlsx';
+    try {
+      const { file, filename } = await exportComparison(id, format);
+      audit('comparison.export', id, filename);
+      reply.headers(downloadHeaders(format, filename, fs.statSync(file).size));
+      return reply.send(fs.createReadStream(file));
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode ?? 500;
+      return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.get('/api/schedules', async () => getDb().prepare('SELECT * FROM schedules ORDER BY created_at DESC').all());
@@ -467,15 +571,26 @@ export function registerRoutes(app: FastifyInstance) {
   });
 }
 
+const RUN_SELECT = `SELECT r.*, e.alias AS environment_alias FROM runs r LEFT JOIN environments e ON e.id = r.environment_id`;
+
+/** Internal columns never shown in result tables or ad-hoc CSV downloads. */
+const HIDDEN_COLUMNS = ['run_id', 'row_key'];
+
 function categoryTable(category: string) {
   const map: Record<string, string> = {
     object: 'perm_object',
     fls: 'perm_field',
     recordTypes: 'perm_record_type',
+    profileObject: 'v_profile_object_permissions',
+    profileFls: 'v_profile_field_permissions',
+    profileSystem: 'v_profile_system_permissions',
+    profileTabs: 'v_profile_tab_settings',
+    profileSetup: 'v_profile_setup_access',
     inventory: 'sf_permission_sets',
     assignments: 'sf_ps_assignments',
     system: 'perm_system',
     sharing: 'sharing_owd',
+    publicGroups: 'user_public_groups',
     effective: 'effective_access',
     quality: 'exceptions',
   };

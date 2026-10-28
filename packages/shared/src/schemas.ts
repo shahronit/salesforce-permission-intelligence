@@ -56,7 +56,25 @@ export function describeScope(scope: RunScope | null | undefined): string {
   return `Scoped extraction - not a full org inventory: ${parts.join(', ')}`;
 }
 
+/** Suggested run name, for example "User persona - Field Technician", from the selected users' common title. */
+export function suggestRunName(
+  users: Array<{ name: string; title?: string | null }>,
+  appLabel?: string | null,
+): string {
+  if (users.length) {
+    const titles = [...new Set(users.map((u) => (u.title ?? '').trim()).filter(Boolean))];
+    if (titles.length === 1) return `User persona - ${titles[0]}`;
+    const first = users[0].title?.trim() || users[0].name;
+    return users.length === 1 ? `User persona - ${first}` : `User persona - ${first} +${users.length - 1} more`;
+  }
+  if (appLabel) return `App - ${appLabel}`;
+  return 'Full org inventory';
+}
+
+export const runNameSchema = z.string().trim().max(120);
+
 export const runConfigSchema = z.object({
+  name: runNameSchema.optional(),
   environmentIds: z.array(z.string().min(1)).min(1),
   personaMode: personaModeSchema.default('both'),
   categories: z.array(z.string()).default([...DEFAULT_CATEGORY_IDS]),
@@ -111,9 +129,25 @@ export const scheduleSchema = z.object({
   config: runConfigSchema,
 });
 
+export const exportRequestSchema = z.object({
+  format: z.enum(['xlsx', 'csv', 'zip']),
+  sheets: z
+    .array(z.object({ key: z.string().regex(/^[a-z0-9_]+$/).max(80), columns: z.array(z.string().regex(/^[a-z0-9_]+$/).max(80)).min(1).max(100) }))
+    .min(1)
+    .max(100),
+  includeScope: z.boolean().default(false),
+  includeDictionary: z.boolean().default(false),
+});
+export type ExportRequestBody = z.infer<typeof exportRequestSchema>;
+
 export const comparisonCreateSchema = z.object({
+  /** Baseline org run, for example Production. */
   productionRunId: z.string().min(1),
+  /** Org run checked against the baseline, for example UAT or Dev. */
   sandboxRunId: z.string().min(1),
+  leftLabel: z.string().max(40).optional(),
+  rightLabel: z.string().max(40).optional(),
+  name: z.string().max(120).optional(),
   category: z.string().optional(),
   personaId: z.string().optional(),
   objectApiName: z.string().optional(),

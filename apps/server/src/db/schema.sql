@@ -58,7 +58,9 @@ CREATE TABLE IF NOT EXISTS runs (
   completeness TEXT DEFAULT 'Not Assessed',
   completeness_pct REAL,
   cancel_requested INTEGER DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  name TEXT,
+  batch_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS run_stages (
@@ -106,6 +108,21 @@ CREATE TABLE IF NOT EXISTS generated_files (
   sha256 TEXT,
   verified INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_public_groups (
+  run_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  username TEXT,
+  user_name TEXT,
+  group_id TEXT NOT NULL,
+  group_name TEXT,
+  group_developer_name TEXT,
+  membership TEXT,
+  via TEXT,
+  source_channel TEXT,
+  extraction_status TEXT,
+  PRIMARY KEY (run_id, user_id, group_id)
 );
 
 CREATE TABLE IF NOT EXISTS run_scope (
@@ -459,7 +476,11 @@ CREATE TABLE IF NOT EXISTS comparisons (
   production_run_id TEXT NOT NULL,
   sandbox_run_id TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  status TEXT NOT NULL
+  status TEXT NOT NULL,
+  name TEXT,
+  left_label TEXT,
+  right_label TEXT,
+  batch_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS comparison_rows (
@@ -474,6 +495,37 @@ CREATE TABLE IF NOT EXISTS comparison_rows (
   explanation TEXT,
   review_status TEXT DEFAULT 'Unreviewed',
   PRIMARY KEY (comparison_id, category, resource_key)
+);
+
+CREATE TABLE IF NOT EXISTS validations (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  name TEXT,
+  source_filename TEXT NOT NULL,
+  status TEXT NOT NULL,
+  sheets_json TEXT NOT NULL,
+  mapping_json TEXT,
+  summary_json TEXT,
+  created_at TEXT NOT NULL,
+  checked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_validations_run ON validations(run_id, created_at);
+
+CREATE TABLE IF NOT EXISTS validation_rows (
+  validation_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  source_sheet TEXT,
+  source_row INTEGER,
+  subject_type TEXT,
+  subject TEXT,
+  access_type TEXT NOT NULL,
+  item TEXT,
+  expected TEXT,
+  actual TEXT,
+  result TEXT NOT NULL,
+  explanation TEXT,
+  PRIMARY KEY (validation_id, seq)
 );
 
 CREATE TABLE IF NOT EXISTS schedules (
@@ -497,3 +549,41 @@ CREATE TABLE IF NOT EXISTS audit_log (
   target TEXT,
   detail TEXT
 );
+
+-- Profile-level permissions: rows granted through a profile's own permission set, keyed by profile name.
+-- row_key is the base table rowid, used for keyset paging.
+DROP VIEW IF EXISTS v_profile_object_permissions;
+CREATE VIEW v_profile_object_permissions AS
+SELECT o.rowid AS row_key, o.run_id, pr.name AS profile_name, pr.user_license, o.sobject_type,
+       o.permissions_create, o.permissions_read, o.permissions_edit, o.permissions_delete,
+       o.permissions_view_all, o.permissions_modify_all, o.source_channel, o.extraction_status
+FROM perm_object o
+JOIN sf_profiles pr ON pr.run_id = o.run_id AND pr.permission_set_id = o.permission_set_id;
+
+DROP VIEW IF EXISTS v_profile_field_permissions;
+CREATE VIEW v_profile_field_permissions AS
+SELECT f.rowid AS row_key, f.run_id, pr.name AS profile_name, pr.user_license, f.sobject_type, f.field,
+       f.permissions_read, f.permissions_edit, f.source_channel, f.extraction_status
+FROM perm_field f
+JOIN sf_profiles pr ON pr.run_id = f.run_id AND pr.permission_set_id = f.permission_set_id;
+
+DROP VIEW IF EXISTS v_profile_system_permissions;
+CREATE VIEW v_profile_system_permissions AS
+SELECT s.rowid AS row_key, s.run_id, pr.name AS profile_name, pr.user_license, s.permission_name, s.granted,
+       s.source_channel, s.extraction_status
+FROM perm_system s
+JOIN sf_profiles pr ON pr.run_id = s.run_id AND pr.permission_set_id = s.permission_set_id;
+
+DROP VIEW IF EXISTS v_profile_tab_settings;
+CREATE VIEW v_profile_tab_settings AS
+SELECT t.rowid AS row_key, t.run_id, pr.name AS profile_name, pr.user_license, t.tab_name, t.visibility,
+       t.source_channel, t.extraction_status
+FROM perm_tab t
+JOIN sf_profiles pr ON pr.run_id = t.run_id AND pr.permission_set_id = t.parent_id;
+
+DROP VIEW IF EXISTS v_profile_setup_access;
+CREATE VIEW v_profile_setup_access AS
+SELECT e.rowid AS row_key, e.run_id, pr.name AS profile_name, pr.user_license, e.setup_entity_type,
+       e.setup_entity_name, e.setup_entity_id, e.source_channel, e.extraction_status
+FROM perm_setup_entity e
+JOIN sf_profiles pr ON pr.run_id = e.run_id AND pr.permission_set_id = e.parent_id;

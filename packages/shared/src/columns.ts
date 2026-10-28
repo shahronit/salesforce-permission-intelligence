@@ -18,6 +18,10 @@ const LABEL_OVERRIDES: Record<string, string> = {
   internal_sharing_model: 'Internal Sharing (OWD)',
   external_sharing_model: 'External Sharing (OWD)',
   item_type: 'Item Type',
+  user_name: 'User',
+  group_name: 'Public Group',
+  group_developer_name: 'Group API Name',
+  via: 'Membership Path',
 };
 
 const ACRONYMS: Record<string, string> = {

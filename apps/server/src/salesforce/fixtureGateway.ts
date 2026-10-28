@@ -461,6 +461,17 @@ function fixtureRows(s: string): Record<string, unknown>[] {
         PermissionsModifyAllRecords: false,
         Parent: { Name: 'Sales_Manager_Plus' },
       },
+      {
+        ParentId: '0PS000000000003AAA',
+        SobjectType: 'Account',
+        PermissionsCreate: true,
+        PermissionsRead: true,
+        PermissionsEdit: true,
+        PermissionsDelete: true,
+        PermissionsViewAllRecords: true,
+        PermissionsModifyAllRecords: true,
+        Parent: { Name: 'X00e000000000003AAA' },
+      },
     ];
   }
   if (/FROM FieldPermissions/i.test(s)) {
@@ -480,6 +491,14 @@ function fixtureRows(s: string): Record<string, unknown>[] {
         PermissionsRead: true,
         PermissionsEdit: true,
         Parent: { Name: 'Sales_Manager_Plus' },
+      },
+      {
+        ParentId: '0PS000000000003AAA',
+        SobjectType: 'Account',
+        Field: 'Account.AnnualRevenue',
+        PermissionsRead: true,
+        PermissionsEdit: true,
+        Parent: { Name: 'X00e000000000003AAA' },
       },
     ];
   }
@@ -555,9 +574,23 @@ function fixtureRows(s: string): Record<string, unknown>[] {
       { Id: '00E000000000002AAA', Name: 'Sales Manager', DeveloperName: 'Sales_Manager', ParentRoleId: null },
     ];
   }
-  if (/FROM GroupMember/i.test(s)) return [];
+  if (/FROM GroupMember/i.test(s)) {
+    return [
+      { Id: '011000000000001AAA', GroupId: '00G000000000001AAA', UserOrGroupId: '005000000000001AAA' },
+      { Id: '011000000000002AAA', GroupId: '00G000000000002AAA', UserOrGroupId: '00G000000000003AAA' },
+      { Id: '011000000000003AAA', GroupId: '00G000000000005AAA', UserOrGroupId: '00G000000000004AAA' },
+      { Id: '011000000000004AAA', GroupId: '00G000000000006AAA', UserOrGroupId: '00G000000000002AAA' },
+    ];
+  }
   if (/FROM Group\b/i.test(s)) {
-    return [{ Id: '00G000000000001AAA', Name: 'Sales Public Group', DeveloperName: 'Sales_Public_Group', Type: 'Regular', RelatedId: null }];
+    return [
+      { Id: '00G000000000001AAA', Name: 'Sales Public Group', DeveloperName: 'Sales_Public_Group', Type: 'Regular', RelatedId: null },
+      { Id: '00G000000000002AAA', Name: 'Sales Leadership', DeveloperName: 'Sales_Leadership', Type: 'Regular', RelatedId: null },
+      { Id: '00G000000000003AAA', Name: null, DeveloperName: 'Sales_Manager_And_Subs', Type: 'RoleAndSubordinates', RelatedId: '00E000000000002AAA' },
+      { Id: '00G000000000004AAA', Name: null, DeveloperName: 'AllInternalUsers', Type: 'Organization', RelatedId: null },
+      { Id: '00G000000000005AAA', Name: 'All Staff', DeveloperName: 'All_Staff', Type: 'Regular', RelatedId: null },
+      { Id: '00G000000000006AAA', Name: 'Revenue Org', DeveloperName: 'Revenue_Org', Type: 'Regular', RelatedId: null },
+    ];
   }
   if (/FROM PermissionSetLicense/i.test(s)) return [{ Id: '0PL0000000000PSL', MasterLabel: 'Sales Cloud User', TotalLicenses: 50, UsedLicenses: 12 }];
   if (/FROM UserLicense/i.test(s)) return [{ Id: '100000000000001AAA', Name: 'Salesforce', TotalLicenses: 100, UsedLicenses: 3 }];
@@ -568,7 +601,10 @@ function fixtureRows(s: string): Record<string, unknown>[] {
     ];
   }
   if (/FROM PermissionSetTabSetting/i.test(s)) {
-    return [{ ParentId: '0PS000000000001AAA', Name: 'standard-Account', Visibility: 'Visible', Parent: { Name: 'Sales_Base' } }];
+    return [
+      { ParentId: '0PS000000000001AAA', Name: 'standard-Account', Visibility: 'Visible', Parent: { Name: 'Sales_Base' } },
+      { ParentId: '0PS000000000003AAA', Name: 'standard-Account', Visibility: 'DefaultOn', Parent: { Name: 'X00e000000000003AAA' } },
+    ];
   }
   if (/COUNT\(\)/i.test(s)) return count(0);
   return [];

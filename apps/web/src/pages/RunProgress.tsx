@@ -33,8 +33,8 @@ export default function RunProgress() {
   return (
     <>
       <PageHeader
-        title={`Run ${run.id}`}
-        subtitle={`${run.environment_label ?? ''} ${run.org_name ?? ''} · started ${run.started_at ?? run.created_at}`}
+        title={run.name?.trim() || `Run ${run.id}`}
+        subtitle={`${run.environment_alias ? `${run.environment_alias} · ` : ''}${run.environment_label ?? ''} ${run.org_name ?? ''} · started ${run.started_at ?? run.created_at} · ${run.id}`}
         actions={
           <>
             {['Queued', 'Running'].includes(run.status) ? (

@@ -49,6 +49,15 @@ export type AppScopePreview = {
   visibilityError: string | null;
 };
 
+export type UserPublicGroups = {
+  groups: Array<{
+    groupId: string;
+    name: string | null;
+    developerName: string | null;
+    members: Array<{ userId: string; userName: string | null; membership: 'Direct' | 'Indirect'; via: string }>;
+  }>;
+};
+
 /** One selectable permission set, keyed by its PermissionSet ID. */
 export type PsChoice = { id: string; name: string; label: string; kind: 'profile' | 'direct' | 'group' | 'component'; profileName?: string | null };
 
@@ -146,6 +155,13 @@ export default function ScopePicker({
   const psQuery = useQuery({
     queryKey: ['scope-ps', envId, userKey],
     queryFn: () => api<UserPermissionSets>(`/api/environments/${envId}/users/permission-sets?userIds=${userKey}`),
+    enabled: userKey.length > 0,
+    retry: false,
+  });
+
+  const groupsQuery = useQuery({
+    queryKey: ['scope-public-groups', envId, userKey],
+    queryFn: () => api<UserPublicGroups>(`/api/environments/${envId}/users/public-groups?userIds=${userKey}`),
     enabled: userKey.length > 0,
     retry: false,
   });
@@ -337,6 +353,51 @@ export default function ScopePicker({
           <p className="mt-3 text-xs text-slate-600">
             {Object.keys(value.permissionSets).length} of {choices.length} permission set(s) selected.
           </p>
+        </Card>
+      ) : null}
+
+      {value.users.length ? (
+        <Card>
+          <h2 className="text-base font-semibold">Public groups these users belong to</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Includes direct membership and membership through nested groups, roles, and All Internal Users. Recorded in the run
+            when "Roles and Public Groups" is selected in the Scope step.
+          </p>
+          <ErrorBanner error={groupsQuery.error as Error | null} />
+          {groupsQuery.isFetching ? <p className="mt-2 text-sm text-slate-500">Loading public groups…</p> : null}
+          {groupsQuery.data && !groupsQuery.isFetching ? (
+            groupsQuery.data.groups.length ? (
+              <div className="mt-3 max-h-72 overflow-auto rounded-md border border-slate-200">
+                <table className="spi-table">
+                  <thead>
+                    <tr>
+                      <th>Public group</th>
+                      <th>API name</th>
+                      <th>User</th>
+                      <th>Membership</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {groupsQuery.data.groups.flatMap((g) =>
+                      g.members.map((m) => (
+                        <tr key={`${g.groupId}-${m.userId}`}>
+                          <td>{g.name ?? g.developerName ?? g.groupId}</td>
+                          <td>{g.developerName ?? ''}</td>
+                          <td>{m.userName ?? m.userId}</td>
+                          <td>{m.membership === 'Direct' ? 'Direct' : `Via ${m.via}`}</td>
+                        </tr>
+                      )),
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="mt-3 text-sm text-slate-500">These users are not in any public group.</p>
+            )
+          ) : null}
+          {groupsQuery.data ? (
+            <p className="mt-2 text-xs text-slate-600">{groupsQuery.data.groups.length} public group(s).</p>
+          ) : null}
         </Card>
       ) : null}
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { DEFAULT_CATEGORY_IDS } from '@spi/shared';
+import { DEFAULT_CATEGORY_IDS, suggestRunName } from '@spi/shared';
 import { api } from '../api';
 import { Button, Card, ErrorBanner, PageHeader, StatusBadge } from '../components';
 import ScopePicker, { EMPTY_SCOPE, scopeProblem, toRunScope, type ScopeState } from './ScopePicker';
@@ -25,6 +25,11 @@ export default function Extract() {
     zipCsv: true,
   });
   const [scopeState, setScopeState] = useState<ScopeState>(EMPTY_SCOPE);
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const suggestedName = suggestRunName(scopeState.users, scopeState.useApp ? scopeState.app?.app.label : null);
+  const runName = nameDraft ?? suggestedName;
+  const multiOrg = envIds.length > 1;
+  useEffect(() => setOpts((o) => ({ ...o, compareEnvironments: multiOrg })), [multiOrg]);
   const envs = useQuery({ queryKey: ['envs'], queryFn: () => api<any[]>('/api/environments') });
   const caps = useQuery({ queryKey: ['caps'], queryFn: () => api<any>('/api/capabilities') });
   const cats = useQuery({ queryKey: ['cats'], queryFn: () => api<any[]>('/api/categories') });
@@ -33,7 +38,7 @@ export default function Extract() {
   const lookupEnv = (envs.data ?? []).find((e) => e.id === lookupEnvId);
   const scope = toRunScope(scopeState, lookupEnv?.verified_org_id ?? null);
   const problem = scopeProblem(scopeState);
-  const runConfig = () => ({ environmentIds: envIds, personaMode, categories, outputFormat, ...opts, scope });
+  const runConfig = () => ({ name: runName.trim() || suggestedName, environmentIds: envIds, personaMode, categories, outputFormat, ...opts, scope });
   const run = useMutation({
     mutationFn: () =>
       api<{ runIds: string[] }>('/api/runs', {
@@ -69,7 +74,9 @@ export default function Extract() {
               className={`rounded-lg border p-4 text-left ${envIds.includes(e.id) ? 'border-blue-700 bg-blue-50' : 'border-slate-200 bg-white'}`}
             >
               <div className="flex items-center justify-between">
-                <div className="font-semibold">{e.label}</div>
+                <div className="font-semibold">
+                  {e.alias} <span className="font-normal text-slate-500">· {e.label}</span>
+                </div>
                 <StatusBadge value={e.status} />
               </div>
               <p className="mt-2 text-sm text-slate-600">{e.org_name ?? e.alias}</p>
@@ -166,9 +173,51 @@ export default function Extract() {
 
       {step === 4 && (
         <Card className="space-y-2 text-sm">
+          <label className="block">
+            <strong>Run name</strong>
+            <input
+              aria-label="Run name"
+              className="mt-1 block w-full max-w-xl rounded-md border border-slate-300 px-2 py-2"
+              value={runName}
+              maxLength={120}
+              placeholder={suggestedName}
+              onChange={(e) => setNameDraft(e.target.value)}
+            />
+            <span className="mt-1 block text-xs text-slate-500">
+              Shown in Results and used in file names. Suggested from the selected users' job title
+              {nameDraft !== null && nameDraft !== suggestedName ? (
+                <>
+                  {' '}
+                  (
+                  <button type="button" className="text-blue-700 underline" onClick={() => setNameDraft(null)}>
+                    use "{suggestedName}"
+                  </button>
+                  )
+                </>
+              ) : null}
+              .
+            </span>
+          </label>
           <p>
-            <strong>Environments:</strong> {envIds.length}
+            <strong>Environments:</strong> {envIds.length}{' '}
+            {multiOrg ? `(${(envs.data ?? []).filter((e) => envIds.includes(e.id)).map((e) => e.alias).join(', ')})` : null}
           </p>
+          {multiOrg ? (
+            <label className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3">
+              <input
+                type="checkbox"
+                checked={opts.compareEnvironments}
+                onChange={() => setOpts((o) => ({ ...o, compareEnvironments: !o.compareEnvironments }))}
+              />
+              <span>
+                <span className="font-medium">Compare these orgs when all extractions finish</span>
+                <span className="block text-slate-600">
+                  Creates a read-only audit under Environment Comparisons showing what is missing or different in each org. The first
+                  Production org is the baseline. Nothing is synchronized.
+                </span>
+              </span>
+            </label>
+          ) : null}
           <p>
             <strong>Persona mode:</strong> {personaMode}
           </p>

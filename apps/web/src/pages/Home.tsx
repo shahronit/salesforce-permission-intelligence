@@ -86,7 +86,7 @@ export default function Home() {
           {d.recent.map((r: any) => (
             <li key={r.id} className="flex items-center justify-between">
               <Link className="text-blue-700 hover:underline" to={`/results/${r.id}`}>
-                {r.id}
+                {r.name?.trim() || r.id}
               </Link>
               <StatusBadge value={r.status} />
             </li>

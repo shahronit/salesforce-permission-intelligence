@@ -7,6 +7,8 @@ import { assessEffectiveAccess } from '../analysis/effectiveAccess.js';
 import { generateReports } from '../reports/generate.js';
 import { addException, assertNotCancelled, bumpCounts, emit, setCoverage } from './events.js';
 import { buildScopedSoql, resolveScope, type ResolvedScope } from './scope.js';
+import { fetchGroupGraph, toGroupGraph } from '../salesforce/scopeLookups.js';
+import { resolvePublicGroupMembership, type GroupGraph } from '../analysis/publicGroups.js';
 
 type RunRow = {
   id: string;
@@ -224,7 +226,7 @@ async function extractPermissions(ctx: Ctx) {
   const { gw, env, runId, cfg } = ctx;
   const alias = env.alias;
 
-  if (selected(ctx, 'profiles') || selected(ctx, 'permission_sets')) {
+  if (PROFILE_LINKED_CATEGORIES.some((c) => selected(ctx, c))) {
     await extractProfiles(ctx);
   }
   if (selected(ctx, 'permission_sets')) {
@@ -257,10 +259,32 @@ async function extractPermissions(ctx: Ctx) {
   void runId;
 }
 
+/** Categories whose rows can be reported per profile, so the profile inventory and its permission set link are needed. */
+const PROFILE_LINKED_CATEGORIES = [
+  'profiles',
+  'permission_sets',
+  'object_permissions',
+  'field_level_security',
+  'system_permissions',
+  'record_type_permissions',
+  'custom_permissions',
+  'apex_class_access',
+  'visualforce_page_access',
+  'application_tab_access',
+];
+
 async function extractProfiles(ctx: Ctx) {
   const rows = await scopedQuery(ctx, 'profiles', 'SELECT Id, Name, Description, UserLicense.Name FROM Profile', [
     ['Id', ctx.scope?.profileIds ?? null],
   ]);
+  const owned = await scopedQuery(
+    ctx,
+    'profiles',
+    'SELECT Id, ProfileId FROM PermissionSet',
+    [['ProfileId', ctx.scope?.profileIds ?? null]],
+    'IsOwnedByProfile = true',
+  );
+  const psByProfile = new Map(owned.filter((r) => r.ProfileId).map((r) => [String(r.ProfileId), String(r.Id)]));
   const ins = getDb().prepare(
     `INSERT OR REPLACE INTO sf_profiles(run_id,id,name,user_license,description,permission_set_id,source_channel,extraction_status)
      VALUES(?,?,?,?,?,?,?,?)`,
@@ -273,7 +297,7 @@ async function extractProfiles(ctx: Ctx) {
         r.Name,
         nested(r, 'UserLicense', 'Name'),
         r.Description ?? null,
-        null,
+        psByProfile.get(String(r.Id)) ?? null,
         ctx.gw.lastChannel(),
         'Verified',
       );
@@ -889,53 +913,69 @@ async function extractTabs(ctx: Ctx) {
 async function extractSharing(ctx: Ctx) {
   const scopedUsers = scopedUserIds(ctx);
   if (selected(ctx, 'roles_public_groups')) {
-    const roleIds = scopedUsers
-      ? (
-          getDb()
-            .prepare('SELECT DISTINCT user_role_id FROM sf_users WHERE run_id = ? AND user_role_id IS NOT NULL')
-            .all(ctx.runId) as Array<{ user_role_id: string }>
-        ).map((r) => r.user_role_id)
-      : null;
-    const roles = await scopedQuery(ctx, 'roles_public_groups', 'SELECT Id, Name, DeveloperName, ParentRoleId FROM UserRole', [
-      ['Id', roleIds],
-    ]);
+    let roles: QueryRecord[];
+    let groups: QueryRecord[];
+    let members: QueryRecord[];
+    let graphUsers: QueryRecord[] | null = null;
+    let channel = ctx.gw.lastChannel();
+    if (scopedUsers) {
+      try {
+        const graph = await fetchGroupGraph(ctx.gw, ctx.env.alias, scopedUsers);
+        channel = ctx.gw.lastChannel();
+        ({ roles, groups, members } = graph);
+        graphUsers = graph.users;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        addException(ctx.runId, 'roles_public_groups', 'error', 'GROUP_GRAPH_FAILED', message);
+        cover(ctx, 'roles_public_groups', { status: 'Failed', completeness: 'Not Retrieved', exceptionDetail: message });
+        roles = [];
+        groups = [];
+        members = [];
+      }
+    } else {
+      roles = await safeQuery(ctx, 'roles_public_groups', 'SELECT Id, Name, DeveloperName, ParentRoleId FROM UserRole');
+      members = await safeQuery(ctx, 'roles_public_groups', 'SELECT Id, GroupId, UserOrGroupId FROM GroupMember');
+      groups = await safeQuery(ctx, 'roles_public_groups', 'SELECT Id, Name, DeveloperName, Type, RelatedId FROM Group');
+      channel = ctx.gw.lastChannel();
+    }
     const rins = getDb().prepare(
       `INSERT OR REPLACE INTO sf_roles(run_id,id,name,developer_name,parent_role_id,rollup_description,source_channel,extraction_status)
        VALUES(?,?,?,?,?,?,?,?)`,
     );
     for (const r of roles) {
-      rins.run(ctx.runId, r.Id, r.Name, r.DeveloperName, r.ParentRoleId ?? null, null, ctx.gw.lastChannel(), 'Verified');
+      rins.run(ctx.runId, r.Id, r.Name, r.DeveloperName, r.ParentRoleId ?? null, null, channel, 'Verified');
     }
-    const members = await scopedQuery(ctx, 'roles_public_groups', 'SELECT Id, GroupId, UserOrGroupId FROM GroupMember', [
-      ['UserOrGroupId', scopedUsers],
-    ]);
-    const groupBase = 'SELECT Id, Name, DeveloperName, Type, RelatedId FROM Group';
-    const groups = scopedUsers
-      ? [
-          ...(await scopedQuery(ctx, 'roles_public_groups', groupBase, [['Id', members.map((m) => String(m.GroupId))]])),
-          ...(await scopedQuery(ctx, 'roles_public_groups', groupBase, [['RelatedId', roleIds]])),
-        ]
-      : await safeQuery(ctx, 'roles_public_groups', groupBase);
     const gins = getDb().prepare(
       `INSERT OR REPLACE INTO sf_groups(run_id,id,name,developer_name,type,related_id,source_channel,extraction_status)
        VALUES(?,?,?,?,?,?,?,?)`,
     );
     for (const r of groups) {
-      gins.run(ctx.runId, r.Id, r.Name, r.DeveloperName, r.Type, r.RelatedId ?? null, ctx.gw.lastChannel(), 'Verified');
+      gins.run(ctx.runId, r.Id, r.Name, r.DeveloperName, r.Type, r.RelatedId ?? null, channel, 'Verified');
     }
     const mins = getDb().prepare(
       `INSERT OR REPLACE INTO sf_group_members(run_id,id,group_id,user_or_group_id,source_channel,extraction_status) VALUES(?,?,?,?,?,?)`,
     );
     for (const r of members) {
-      mins.run(ctx.runId, r.Id, r.GroupId, r.UserOrGroupId, ctx.gw.lastChannel(), 'Verified');
+      mins.run(ctx.runId, r.Id, r.GroupId, r.UserOrGroupId, channel, 'Verified');
     }
     bumpCounts(ctx.runId, roles.length + groups.length + members.length, roles.length + groups.length + members.length);
-    cover(ctx, 'roles_public_groups', {
-      retrievedCount: roles.length + groups.length,
-      status: 'Success',
-      completeness: 'Complete',
-      retrievalSource: ctx.gw.lastChannel(),
-    });
+
+    const prior = getDb()
+      .prepare('SELECT status FROM category_coverage WHERE run_id = ? AND category = ?')
+      .get(ctx.runId, 'roles_public_groups') as { status: string } | undefined;
+    if (prior?.status === 'Failed') {
+      emit(ctx.runId, 'warn', 'Public group membership not computed because role or group data could not be retrieved.', 'sharing_extraction');
+    } else {
+      const memberships = storePublicGroupMembership(ctx, channel, graphUsers);
+      cover(ctx, 'roles_public_groups', {
+        intendedScope: 'Roles, groups, group members, and public group membership per user',
+        retrievedCount: roles.length + groups.length,
+        status: 'Success',
+        completeness: 'Complete',
+        retrievalSource: channel,
+        exceptionDetail: `${memberships} public group membership row(s) resolved (direct, nested, role-based, and All Internal Users).`,
+      });
+    }
   }
 
   if (selected(ctx, 'sharing_owd_rules')) {
@@ -1075,6 +1115,63 @@ async function extractSharing(ctx: Ctx) {
     );
     await tryOptionalObject(ctx, 'Territory2', ['SELECT Id, Name, DeveloperName FROM Territory2'], 'Territory2');
   }
+}
+
+/** Resolves public group membership from this run's stored roles, groups, and members. Returns the row count. */
+function storePublicGroupMembership(ctx: Ctx, channel: string, graphUsers: QueryRecord[] | null) {
+  const db = getDb();
+  const users: GroupGraph['users'] = graphUsers
+    ? toGroupGraph({ users: graphUsers, roles: [], groups: [], members: [] }).users
+    : (
+        db.prepare('SELECT id, name, username, user_role_id, user_type FROM sf_users WHERE run_id = ?').all(ctx.runId) as Array<{
+          id: string;
+          name: string | null;
+          username: string | null;
+          user_role_id: string | null;
+          user_type: string | null;
+        }>
+      ).map((u) => ({ id: u.id, name: u.name, username: u.username, roleId: u.user_role_id, userType: u.user_type }));
+  if (!users.length) {
+    addException(
+      ctx.runId,
+      'roles_public_groups',
+      'warning',
+      'GROUP_MEMBERSHIP_NO_USERS',
+      'Public group membership was not resolved because no users were extracted. Select User Assignments to include users.',
+    );
+    return 0;
+  }
+  const rows = resolvePublicGroupMembership({
+    users,
+    roles: (db.prepare('SELECT id, name, parent_role_id FROM sf_roles WHERE run_id = ?').all(ctx.runId) as Array<{
+      id: string;
+      name: string | null;
+      parent_role_id: string | null;
+    }>).map((r) => ({ id: r.id, name: r.name, parentRoleId: r.parent_role_id })),
+    groups: (db.prepare('SELECT id, name, developer_name, type, related_id FROM sf_groups WHERE run_id = ?').all(ctx.runId) as Array<{
+      id: string;
+      name: string | null;
+      developer_name: string | null;
+      type: string | null;
+      related_id: string | null;
+    }>).map((g) => ({ id: g.id, name: g.name, developerName: g.developer_name, type: g.type, relatedId: g.related_id })),
+    members: (db.prepare('SELECT group_id, user_or_group_id FROM sf_group_members WHERE run_id = ?').all(ctx.runId) as Array<{
+      group_id: string;
+      user_or_group_id: string;
+    }>).map((m) => ({ groupId: m.group_id, userOrGroupId: m.user_or_group_id })),
+  });
+  const ins = db.prepare(
+    `INSERT OR REPLACE INTO user_public_groups(run_id,user_id,username,user_name,group_id,group_name,group_developer_name,membership,via,source_channel,extraction_status)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+  );
+  db.transaction(() => {
+    for (const r of rows) {
+      ins.run(ctx.runId, r.userId, r.username, r.userName, r.groupId, r.groupName, r.groupDeveloperName, r.membership, r.via, channel, 'Verified');
+    }
+  })();
+  bumpCounts(ctx.runId, 0, rows.length);
+  emit(ctx.runId, 'info', `Resolved ${rows.length} public group membership(s) for ${users.length} user(s)`, 'sharing_extraction');
+  return rows.length;
 }
 
 function scopedUserIds(ctx: Ctx): string[] | null {

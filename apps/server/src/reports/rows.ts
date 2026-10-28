@@ -22,8 +22,9 @@ export function countRows(table: string, where: string, params: unknown[]): numb
 }
 
 /**
- * Pages through a table by rowid. Each page is fully materialised, so no statement stays open
- * between pages and callers may yield to the event loop (other requests share the connection).
+ * Pages through a table by rowid (or, for views, by a column holding the base table rowid). Each page is
+ * fully materialised, so no statement stays open between pages and callers may yield to the event loop
+ * (other requests share the connection).
  */
 export function* pagedRows(
   table: string,
@@ -31,9 +32,10 @@ export function* pagedRows(
   where: string,
   params: unknown[],
   pageSize = 5_000,
+  key = 'rowid',
 ): Generator<unknown[][]> {
   const stmt = getDb()
-    .prepare(`SELECT rowid AS __rid, ${columns.join(', ')} FROM ${table} WHERE (${where}) AND rowid > ? ORDER BY rowid LIMIT ?`)
+    .prepare(`SELECT ${key} AS __rid, ${columns.join(', ')} FROM ${table} WHERE (${where}) AND ${key} > ? ORDER BY ${key} LIMIT ?`)
     .raw(true);
   let after = Number.MIN_SAFE_INTEGER;
   for (;;) {

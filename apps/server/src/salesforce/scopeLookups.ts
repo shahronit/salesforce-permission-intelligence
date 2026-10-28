@@ -1,6 +1,7 @@
 import { SF_API_NAME_PATTERN, SF_ID_PATTERN } from '@spi/shared';
 import type { QueryRecord, SalesforceGateway } from './types.js';
 import { chunk } from './soqlGuard.js';
+import { resolvePublicGroupMembership, type GroupGraph } from '../analysis/publicGroups.js';
 
 /** Escapes a value for use inside a single-quoted SOQL string literal. */
 export function escapeSoqlString(value: string) {
@@ -303,5 +304,92 @@ export async function getAppScope(gw: SalesforceGateway, alias: string, definiti
     unmappedTabs: tabs.filter((t) => !t.mapped).map((t) => t.label ?? t.name ?? t.tabDefinitionId),
     visibilityCount,
     visibilityError,
+  };
+}
+
+const GROUP_FIELDS = 'Id, Name, DeveloperName, Type, RelatedId';
+const MAX_NESTING = 10;
+
+export type GroupGraphRecords = { users: QueryRecord[]; roles: QueryRecord[]; groups: QueryRecord[]; members: QueryRecord[] };
+
+/**
+ * Reads only the part of the group graph that can contain the given users: their roles and every
+ * ancestor role, role-based groups, All Internal Users, and each level of GroupMember above those.
+ */
+export async function fetchGroupGraph(gw: SalesforceGateway, alias: string, userIds: string[]): Promise<GroupGraphRecords> {
+  assertSfIds(userIds);
+  const users = await queryIn(
+    gw,
+    alias,
+    userIds,
+    (ids) => `SELECT Id, Name, Username, UserRoleId, UserType FROM User WHERE Id IN (${ids})`,
+  );
+
+  const roles: QueryRecord[] = [];
+  const seenRoles = new Set<string>();
+  let roleFrontier = [...new Set(users.map((u) => u.UserRoleId).filter(Boolean).map(String))];
+  for (let depth = 0; roleFrontier.length && depth < 100; depth++) {
+    roleFrontier.forEach((id) => seenRoles.add(id));
+    const rows = await queryIn(gw, alias, roleFrontier, (ids) => `SELECT Id, Name, DeveloperName, ParentRoleId FROM UserRole WHERE Id IN (${ids})`);
+    roles.push(...rows);
+    roleFrontier = [...new Set(rows.map((r) => r.ParentRoleId).filter(Boolean).map(String))].filter((id) => !seenRoles.has(id));
+  }
+
+  const groups = new Map<string, QueryRecord>();
+  const addGroups = (rows: QueryRecord[]) => rows.forEach((g) => groups.set(String(g.Id), g));
+  addGroups(await queryIn(gw, alias, [...seenRoles], (ids) => `SELECT ${GROUP_FIELDS} FROM Group WHERE RelatedId IN (${ids})`));
+  addGroups(await gw.query(alias, `SELECT ${GROUP_FIELDS} FROM Group WHERE Type = 'Organization'`));
+
+  const members: QueryRecord[] = [];
+  const visited = new Set<string>();
+  let frontier = [...userIds, ...groups.keys()];
+  for (let depth = 0; frontier.length && depth < MAX_NESTING; depth++) {
+    frontier.forEach((id) => visited.add(id));
+    const rows = await queryIn(gw, alias, frontier, (ids) => `SELECT Id, GroupId, UserOrGroupId FROM GroupMember WHERE UserOrGroupId IN (${ids})`);
+    members.push(...rows);
+    frontier = [...new Set(rows.map((m) => String(m.GroupId)))].filter((id) => !visited.has(id));
+  }
+
+  const missing = [...new Set(members.map((m) => String(m.GroupId)))].filter((id) => !groups.has(id));
+  addGroups(await queryIn(gw, alias, missing, (ids) => `SELECT ${GROUP_FIELDS} FROM Group WHERE Id IN (${ids})`));
+
+  return { users, roles, groups: [...groups.values()], members };
+}
+
+export function toGroupGraph(records: GroupGraphRecords): GroupGraph {
+  return {
+    users: records.users.map((u) => ({
+      id: String(u.Id),
+      name: str(u.Name),
+      username: str(u.Username),
+      roleId: str(u.UserRoleId),
+      userType: str(u.UserType),
+    })),
+    roles: records.roles.map((r) => ({ id: String(r.Id), name: str(r.Name), parentRoleId: str(r.ParentRoleId) })),
+    groups: records.groups.map((g) => ({
+      id: String(g.Id),
+      name: str(g.Name),
+      developerName: str(g.DeveloperName),
+      type: str(g.Type),
+      relatedId: str(g.RelatedId),
+    })),
+    members: records.members.map((m) => ({ groupId: String(m.GroupId), userOrGroupId: String(m.UserOrGroupId) })),
+  };
+}
+
+export async function getUserPublicGroups(gw: SalesforceGateway, alias: string, userIds: string[]) {
+  const memberships = resolvePublicGroupMembership(toGroupGraph(await fetchGroupGraph(gw, alias, userIds)));
+  const byGroup = new Map<
+    string,
+    { groupId: string; name: string | null; developerName: string | null; members: Array<{ userId: string; userName: string | null; membership: string; via: string }> }
+  >();
+  for (const m of memberships) {
+    const g = byGroup.get(m.groupId) ?? { groupId: m.groupId, name: m.groupName, developerName: m.groupDeveloperName, members: [] };
+    g.members.push({ userId: m.userId, userName: m.userName, membership: m.membership, via: m.via });
+    byGroup.set(m.groupId, g);
+  }
+  return {
+    groups: [...byGroup.values()].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')),
+    memberships,
   };
 }

@@ -35,6 +35,18 @@ const PERMISSION_SETS = {
   ],
 };
 
+const PUBLIC_GROUPS = {
+  groups: [
+    {
+      groupId: '00G000000000002AAA',
+      name: 'Sales Leadership',
+      developerName: 'Sales_Leadership',
+      members: [{ userId: '005000000000002AAA', userName: 'Jordan Chen', membership: 'Indirect', via: 'Role and subordinates: Sales Manager' }],
+    },
+  ],
+  memberships: [],
+};
+
 function json(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 }
@@ -53,6 +65,7 @@ describe('ScopePicker', () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes('/users/search')) return json(USERS);
       if (url.includes('/users/permission-sets')) return json(PERMISSION_SETS);
+      if (url.includes('/users/public-groups')) return json(PUBLIC_GROUPS);
       return json({});
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -68,6 +81,8 @@ describe('ScopePicker', () => {
     fireEvent.click(select);
 
     await screen.findByText('Permission set groups');
+    await screen.findByText('Sales Leadership');
+    expect(screen.getByText('Via Role and subordinates: Sales Manager')).toBeTruthy();
     await waitFor(() => expect(Object.keys(latest.permissionSets).sort()).toEqual(['0PS000000000001AAA', '0PS000000000002AAA', '0PS000000000009AAA']));
 
     const scope = toRunScope(latest, '00D000000000001AAA');
