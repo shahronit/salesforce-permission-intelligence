@@ -14,7 +14,8 @@
     "typecheck": "npm run typecheck -w @spi/shared && npm run typecheck -w @spi/server && npm run typecheck -w @spi/web",
     "test": "npm run test -w @spi/server && npm run test -w @spi/web",
     "test:e2e": "npm run build && playwright test",
-    "verify:live": "npm run verify:live -w @spi/server --"
+    "verify:live": "npm run verify:live -w @spi/server --",
+    "seed:demo": "npm run seed:demo -w @spi/server --"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",

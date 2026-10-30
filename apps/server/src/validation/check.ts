@@ -59,9 +59,31 @@ const FLAG_SPECS: Record<string, FlagSpec> = {
   },
   assignments: { flags: [{ id: 'assigned', label: 'Assigned' }], main: 'assigned', none: 'Not assigned' },
   public_groups: { flags: [{ id: 'member', label: 'Member' }], main: 'member', none: 'Not a member' },
+  user_role: { flags: [{ id: 'has_role', label: 'Has role' }], main: 'has_role', none: 'Different role' },
+  user_profile: { flags: [{ id: 'has_profile', label: 'Has profile' }], main: 'has_profile', none: 'Different profile' },
 };
 
-const PEOPLE_TYPES = new Set(['assignments', 'public_groups']);
+export function flagSpec(accessType: string) {
+  return FLAG_SPECS[accessType];
+}
+
+const PEOPLE_TYPES = new Set(['assignments', 'public_groups', 'user_role', 'user_profile']);
+const PEOPLE_NOUN: Record<string, string> = { assignments: 'assignment', public_groups: 'membership', user_role: 'role', user_profile: 'profile' };
+
+/** Review reasons are about permission set coverage, which a user's role or profile does not depend on. */
+function reviewReasons(accessType: string, subject: ResolvedSubject): string[] {
+  return accessType === 'user_role' || accessType === 'user_profile' ? [] : subject.review;
+}
+
+/** Org values behind a result row, kept so a sheet copy can be filled cell by cell. */
+export type ActualData = {
+  /** null: users of a persona or multi-user subject disagree. */
+  flags?: Record<string, boolean | null>;
+  value?: string;
+  /** Item split into the sheet's item fields, for rows appended from the org. */
+  parts?: Record<string, string>;
+  users?: { having: number; total: number };
+};
 
 const TRUE_VALUES = new Set(['true', 'yes', 'y', '1', 'x', '\u2713', '\u2714', 'checked', 'enabled', 'granted', 'visible', 'assigned', 'member', 'on']);
 const FALSE_VALUES = new Set(['false', 'no', 'n', '0', '', '-', 'none', 'disabled', 'not granted', 'off', 'unchecked']);
@@ -118,6 +140,7 @@ type OrgItem = {
   objectKey?: string;
   typeKey?: string;
   viaGroup?: boolean;
+  parts: Record<string, string>;
 };
 type OrgIndex = { items: Map<string, OrgItem>; alias: Map<string, OrgItem> };
 
@@ -163,7 +186,7 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
       const rows = db.prepare(`SELECT * FROM perm_object WHERE run_id = ? AND permission_set_id IN (${psIn})`).all(runId, ...ps) as Array<Record<string, unknown>>;
       for (const r of rows) {
         const obj = String(r.sobject_type);
-        upsert(ix, { key: lower(obj), display: obj, flags: Object.fromEntries(spec.map((f) => [f.id, isTrue(r[f.column!])])) });
+        upsert(ix, { key: lower(obj), display: obj, parts: { object: obj }, flags: Object.fromEntries(spec.map((f) => [f.id, isTrue(r[f.column!])])) });
       }
       break;
     }
@@ -178,6 +201,7 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
           key: lower(full),
           display: full,
           objectKey: lower(full.split('.')[0]),
+          parts: { object: full.split('.')[0], field: full },
           flags: { read: isTrue(r.permissions_read), edit: isTrue(r.permissions_edit) },
         });
       }
@@ -188,7 +212,9 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
       const rows = db
         .prepare(`SELECT permission_name, granted FROM perm_system WHERE run_id = ? AND permission_set_id IN (${psIn})`)
         .all(runId, ...ps) as Array<{ permission_name: string; granted: string }>;
-      for (const r of rows) upsert(ix, { key: normPerm(r.permission_name), display: r.permission_name, flags: { granted: isTrue(r.granted) } });
+      for (const r of rows) {
+        upsert(ix, { key: normPerm(r.permission_name), display: r.permission_name, parts: { permission: r.permission_name }, flags: { granted: isTrue(r.granted) } });
+      }
       break;
     }
     case 'tab_settings': {
@@ -196,7 +222,7 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
       const rows = db
         .prepare(`SELECT tab_name, visibility FROM perm_tab WHERE run_id = ? AND parent_id IN (${psIn})`)
         .all(runId, ...ps) as Array<{ tab_name: string; visibility: string | null }>;
-      for (const r of rows) upsert(ix, { key: lower(r.tab_name), display: r.tab_name, flags: {}, value: r.visibility ?? '' });
+      for (const r of rows) upsert(ix, { key: lower(r.tab_name), display: r.tab_name, parts: { tab: r.tab_name }, flags: {}, value: r.visibility ?? '' });
       break;
     }
     case 'setup_access': {
@@ -207,7 +233,8 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
       for (const r of rows) {
         const name = r.setup_entity_name ?? r.setup_entity_id ?? '';
         const type = normType(r.setup_entity_type ?? '');
-        upsert(ix, { key: `${type}:${lower(name)}`, display: `${r.setup_entity_type ?? 'Unknown'}: ${name}`, typeKey: type, flags: { enabled: true } }, [
+        const parts = { entity_type: r.setup_entity_type ?? '', entity_name: name };
+        upsert(ix, { key: `${type}:${lower(name)}`, display: `${r.setup_entity_type ?? 'Unknown'}: ${name}`, typeKey: type, parts, flags: { enabled: true } }, [
           lower(name),
         ]);
       }
@@ -226,7 +253,13 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
         .all(runId, ...profiles, ...sets) as Array<{ sobject_type: string; developer_name: string; visible: string; is_default: string }>;
       for (const r of rows) {
         const full = `${r.sobject_type}.${r.developer_name}`;
-        upsert(ix, { key: lower(full), display: full, objectKey: lower(r.sobject_type), flags: { visible: isTrue(r.visible), default: isTrue(r.is_default) } });
+        upsert(ix, {
+          key: lower(full),
+          display: full,
+          objectKey: lower(r.sobject_type),
+          parts: { object: r.sobject_type, record_type: full },
+          flags: { visible: isTrue(r.visible), default: isTrue(r.is_default) },
+        });
       }
       break;
     }
@@ -244,7 +277,7 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
       for (const r of rows) {
         if (r.permission_set_group_id) {
           const g = r.gdev ?? r.permission_set_group_id;
-          upsert(ix, { key: `psg:${lower(g)}`, display: `Group: ${g}`, flags: { assigned: true } }, [r.gdev, r.glabel]);
+          upsert(ix, { key: `psg:${lower(g)}`, display: `Group: ${g}`, parts: { permission_set: g }, flags: { assigned: true } }, [r.gdev, r.glabel]);
           const comps = db
             .prepare(
               `SELECT c.permission_set_name, ps.label FROM sf_psg_components c
@@ -254,10 +287,20 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
             .all(runId, r.permission_set_group_id) as Array<{ permission_set_name: string | null; label: string | null }>;
           for (const c of comps) {
             if (!c.permission_set_name) continue;
-            upsert(ix, { key: lower(c.permission_set_name), display: `${c.permission_set_name} (through group ${g})`, flags: { assigned: true }, viaGroup: true }, [c.label]);
+            upsert(
+              ix,
+              {
+                key: lower(c.permission_set_name),
+                display: `${c.permission_set_name} (through group ${g})`,
+                parts: { permission_set: c.permission_set_name },
+                flags: { assigned: true },
+                viaGroup: true,
+              },
+              [c.label],
+            );
           }
         } else if (r.permission_set_name) {
-          upsert(ix, { key: lower(r.permission_set_name), display: r.permission_set_name, flags: { assigned: true } }, [r.label]);
+          upsert(ix, { key: lower(r.permission_set_name), display: r.permission_set_name, parts: { permission_set: r.permission_set_name }, flags: { assigned: true } }, [r.label]);
         }
       }
       break;
@@ -269,7 +312,24 @@ function buildIndex(runId: string, accessType: string, subject: ResolvedSubject,
         .all(runId, userId) as Array<{ group_name: string | null; group_developer_name: string | null }>;
       for (const r of rows) {
         const id = r.group_developer_name ?? r.group_name ?? '';
-        upsert(ix, { key: lower(id), display: r.group_name ?? id, flags: { member: true } }, [r.group_name, r.group_developer_name]);
+        upsert(ix, { key: lower(id), display: r.group_name ?? id, parts: { group: r.group_name ?? id }, flags: { member: true } }, [r.group_name, r.group_developer_name]);
+      }
+      break;
+    }
+    case 'user_role':
+    case 'user_profile': {
+      if (!userId) break;
+      const u = db
+        .prepare(
+          `SELECT u.role_name, u.profile_name, r.developer_name AS role_dev, r.name AS role_label FROM sf_users u
+           LEFT JOIN sf_roles r ON r.run_id = u.run_id AND r.id = u.user_role_id WHERE u.run_id = ? AND u.id = ?`,
+        )
+        .get(runId, userId) as { role_name: string | null; profile_name: string | null; role_dev: string | null; role_label: string | null } | undefined;
+      if (accessType === 'user_role') {
+        const role = u?.role_name ?? u?.role_label;
+        if (role) upsert(ix, { key: lower(role), display: role, parts: { role }, flags: { has_role: true } }, [u?.role_dev, u?.role_label]);
+      } else if (u?.profile_name) {
+        upsert(ix, { key: lower(u.profile_name), display: u.profile_name, parts: { profile: u.profile_name }, flags: { has_profile: true } });
       }
       break;
     }
@@ -298,6 +358,7 @@ type RowOut = {
   actual: string;
   result: ValidationResult;
   explanation: string;
+  data?: ActualData;
 };
 
 function fmtFlags(spec: FlagSpec, values: Record<string, boolean>, ids: string[]) {
@@ -475,6 +536,9 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
       } else if (def.id === 'assignments') {
         const p = cell(cells, 'permission_set');
         exp = { key: lower(p), display: p, flags: expFlags };
+      } else if (def.id === 'user_role' || def.id === 'user_profile') {
+        const v = cell(cells, def.id === 'user_role' ? 'role' : 'profile');
+        exp = { key: lower(v), display: v, flags: expFlags };
       } else {
         const g = cell(cells, 'group');
         exp = { key: lower(g), display: g, flags: expFlags };
@@ -490,8 +554,8 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
 
       const flagIds = Object.keys(exp.flags);
       const expectedText = def.id === 'tab_settings' ? VIS_LABEL[exp.vis ?? 'any'] : fmtFlags(spec, exp.flags, flagIds);
-      const push = (result: ValidationResult, actual: string, explanation: string) =>
-        out.push({ ...base, subjectType, subject: subjectInput, item: exp.display, expected: expectedText, actual, result, explanation });
+      const push = (result: ValidationResult, actual: string, explanation: string, data?: ActualData) =>
+        out.push({ ...base, subjectType, subject: subjectInput, item: exp.display, expected: expectedText, actual, result, explanation, data });
 
       const subject = resolver.resolve(subjectType, subjectInput);
       if (!subject.found) {
@@ -503,7 +567,7 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
         continue;
       }
       const cats = def.id === 'setup_access' && exp.typeKey && TYPE_COVERAGE[exp.typeKey] ? [TYPE_COVERAGE[exp.typeKey]] : def.coverage;
-      const gap = coverageGap(cats);
+      const gap = cats.length ? coverageGap(cats) : null;
       if (gap) {
         push('Not in this run', '', `${def.label} were ${gap}. Missing data is not treated as missing access.`);
         continue;
@@ -530,6 +594,7 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
       let result: ValidationResult;
       let actual: string;
       let explanation: string;
+      let data: ActualData;
 
       if (PEOPLE_TYPES.has(def.id)) {
         const users = subject.userIds;
@@ -549,6 +614,10 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
             .join(', ') + (ids.length > 5 ? ` and ${ids.length - 5} more` : '');
         const label = spec.flags[0].label.toLowerCase();
         actual = users.length <= 1 ? (having.length ? spec.flags[0].label : spec.none) : `${spec.flags[0].label} for ${having.length} of ${users.length} users`;
+        data = {
+          flags: { [flag]: users.length && !lacking.length ? true : !having.length ? false : null },
+          users: { having: having.length, total: users.length },
+        };
         if (!users.length) {
           result = 'Needs review';
           explanation = 'No users were found for this subject in the run.';
@@ -557,7 +626,7 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
           explanation = 'The org agrees with the sheet.';
         } else if (want && having.length === 0) {
           result = 'Missing in org';
-          explanation = `Expected ${label}, but no matching ${def.id === 'assignments' ? 'assignment' : 'membership'} was found.`;
+          explanation = `Expected ${label}, but no matching ${PEOPLE_NOUN[def.id]} was found.`;
         } else if (want) {
           result = 'Mismatch';
           explanation = `Not ${label} for: ${names(lacking)}.`;
@@ -568,6 +637,7 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
       } else {
         const hit = indexFor(def.id, subject).alias.get(exp.key);
         if (hit) group.covered.add(hit.key);
+        data = { flags: Object.fromEntries(spec?.flags.map((f) => [f.id, Boolean(hit?.flags[f.id])]) ?? []), value: hit?.value ?? '' };
         if (def.id === 'tab_settings') {
           const a = hit ? visClass(hit.value) : null;
           actual = hit ? String(hit.value || 'Not set') : 'Not set';
@@ -601,12 +671,13 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
           }
         }
       }
-      if (subject.review.length) {
+      const reasons = reviewReasons(def.id, subject);
+      if (reasons.length) {
         if (result !== 'Match') result = 'Needs review';
-        explanation = `${explanation} ${subject.review.join(' ')}`;
+        explanation = `${explanation} ${reasons.join(' ')}`;
       }
       if (subject.note) explanation = `${explanation} ${subject.note}`;
-      push(result, actual, explanation);
+      push(result, actual, explanation, data);
     }
   }
 
@@ -631,6 +702,7 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
         items.set(item.key, { item, users: (prev?.users ?? 0) + 1 });
       }
     }
+    const review = reviewReasons(g.def.id, g.subject);
     for (const { item, users } of items.values()) {
       const actual =
         g.def.id === 'tab_settings'
@@ -651,20 +723,40 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
         item: item.display,
         expected: 'Not listed',
         actual,
-        result: g.subject.review.length ? 'Needs review' : 'Extra in org',
-        explanation: `The org grants this, but the sheet does not list it for this ${g.subject.type.replace('_', ' ')}.${scopeNote}${g.subject.review.length ? ` ${g.subject.review.join(' ')}` : ''}`,
+        result: review.length ? 'Needs review' : 'Extra in org',
+        explanation: `The org grants this, but the sheet does not list it for this ${g.subject.type.replace('_', ' ')}.${scopeNote}${review.length ? ` ${review.join(' ')}` : ''}`,
+        data: {
+          flags: PEOPLE_TYPES.has(g.def.id) ? { [spec.main!]: users === indexes.length ? true : null } : { ...item.flags },
+          value: item.value,
+          parts: item.parts,
+          ...(PEOPLE_TYPES.has(g.def.id) ? { users: { having: users, total: indexes.length } } : {}),
+        },
       });
     }
   }
 
   const ins = db.prepare(
-    `INSERT INTO validation_rows(validation_id, seq, source_sheet, source_row, subject_type, subject, access_type, item, expected, actual, result, explanation)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO validation_rows(validation_id, seq, source_sheet, source_row, subject_type, subject, access_type, item, expected, actual, result, explanation, actual_json)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   );
   db.transaction(() => {
     db.prepare('DELETE FROM validation_rows WHERE validation_id = ?').run(validationId);
     out.forEach((r, i) =>
-      ins.run(validationId, i + 1, r.sheet, r.row, r.subjectType, r.subject, r.accessType, r.item, r.expected, r.actual, r.result, r.explanation),
+      ins.run(
+        validationId,
+        i + 1,
+        r.sheet,
+        r.row,
+        r.subjectType,
+        r.subject,
+        r.accessType,
+        r.item,
+        r.expected,
+        r.actual,
+        r.result,
+        r.explanation,
+        r.data ? JSON.stringify(r.data) : null,
+      ),
     );
     const summary = summarize(validationId);
     db.prepare('UPDATE validations SET status = ?, name = COALESCE(?, name), mapping_json = ?, summary_json = ?, checked_at = ? WHERE id = ?').run(

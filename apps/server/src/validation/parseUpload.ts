@@ -41,7 +41,15 @@ function toSheet(name: string, raw: Array<{ n: number; cells: string[] }>): Pars
   return { name, headers, rows };
 }
 
-function parseCsv(buf: Buffer, name: string): ParsedSheet[] {
+/** Builds a sheet from every row of a tab (row 1 first), as read from Google Sheets or a workbook. */
+export function sheetFromGrid(name: string, grid: string[][]): ParsedSheet | null {
+  return toSheet(
+    name,
+    grid.map((cells, i) => ({ n: i + 1, cells: cells.map(clean) })),
+  );
+}
+
+function csvRecords(buf: Buffer): string[][] {
   const text = buf.toString('utf8');
   const firstLine = text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0] ?? '';
   const delimiter = (firstLine.match(/;/g)?.length ?? 0) > (firstLine.match(/,/g)?.length ?? 0) ? ';' : ',';
@@ -52,7 +60,11 @@ function parseCsv(buf: Buffer, name: string): ParsedSheet[] {
     fail(`The CSV file could not be read: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (records.length > MAX_UPLOAD_ROWS + 1) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
-  const sheet = toSheet(name, records.map((cells, i) => ({ n: i + 1, cells: cells.map(clean) })));
+  return records.map((cells) => cells.map(clean));
+}
+
+function parseCsv(buf: Buffer, name: string): ParsedSheet[] {
+  const sheet = sheetFromGrid(name, csvRecords(buf));
   return sheet ? [sheet] : [];
 }
 
@@ -67,24 +79,34 @@ function cellText(cell: ExcelJS.Cell): string {
   return clean(cell.text);
 }
 
-async function parseXlsx(buf: Buffer): Promise<ParsedSheet[]> {
+async function loadWorkbook(buf: Buffer) {
   const wb = new ExcelJS.Workbook();
   try {
     await wb.xlsx.load(buf as unknown as ArrayBuffer);
   } catch {
     fail('The Excel file could not be read. Save it as .xlsx (Excel Workbook) and try again.');
   }
+  return wb;
+}
+
+function worksheetRows(ws: ExcelJS.Worksheet) {
+  const raw: Array<{ n: number; cells: string[] }> = [];
+  ws.eachRow({ includeEmpty: false }, (row, n) => {
+    const cells: string[] = [];
+    row.eachCell({ includeEmpty: true }, (cell, col) => {
+      cells[col - 1] = cellText(cell);
+    });
+    raw.push({ n, cells: Array.from(cells, (c) => c ?? '') });
+  });
+  return raw;
+}
+
+async function parseXlsx(buf: Buffer): Promise<ParsedSheet[]> {
+  const wb = await loadWorkbook(buf);
   const out: ParsedSheet[] = [];
   let total = 0;
   for (const ws of wb.worksheets) {
-    const raw: Array<{ n: number; cells: string[] }> = [];
-    ws.eachRow({ includeEmpty: false }, (row, n) => {
-      const cells: string[] = [];
-      row.eachCell({ includeEmpty: true }, (cell, col) => {
-        cells[col - 1] = cellText(cell);
-      });
-      raw.push({ n, cells: Array.from(cells, (c) => c ?? '') });
-    });
+    const raw = worksheetRows(ws);
     total += raw.length;
     if (total > MAX_UPLOAD_ROWS + wb.worksheets.length) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
     const sheet = toSheet(ws.name, raw);
@@ -93,24 +115,43 @@ async function parseXlsx(buf: Buffer): Promise<ParsedSheet[]> {
   return out;
 }
 
-/** Reads an uploaded CSV or .xlsx file into header-aligned string rows. Nothing in the file is executed. */
-export async function parseUpload(buf: Buffer, filename: string): Promise<ParsedSheet[]> {
+/** Every row of every tab, with blank rows kept, so a copy can keep the original row positions. */
+export async function readRawTabs(buf: Buffer, filename: string): Promise<Array<{ name: string; grid: string[][] }>> {
+  checkFile(buf, filename);
+  const ext = path.extname(filename).toLowerCase();
+  if (ext === '.csv' || ext === '.txt') return [{ name: path.basename(filename, ext) || 'Sheet1', grid: csvRecords(buf) }];
+  const wb = await loadWorkbook(buf);
+  let total = 0;
+  return wb.worksheets.map((ws) => {
+    const grid: string[][] = [];
+    for (const { n, cells } of worksheetRows(ws)) grid[n - 1] = cells;
+    total += grid.length;
+    if (total > MAX_UPLOAD_ROWS + wb.worksheets.length) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
+    return { name: ws.name, grid: Array.from(grid, (r) => r ?? []) };
+  });
+}
+
+function checkFile(buf: Buffer, filename: string) {
   if (!buf.length) fail('The file is empty.');
   if (buf.length > MAX_UPLOAD_BYTES) fail(`The file is larger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`, 413);
   const ext = path.extname(filename).toLowerCase();
   const isZip = buf[0] === 0x50 && buf[1] === 0x4b;
   const isOle = buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
   if (ext === '.xls' || isOle) fail('Old .xls files are not supported. Open the file in Excel and save it as .xlsx or .csv.');
-  let sheets: ParsedSheet[];
   if (ext === '.xlsx' || ext === '.xlsm') {
     if (!isZip) fail('This file does not look like an Excel .xlsx workbook.');
-    sheets = await parseXlsx(buf);
   } else if (ext === '.csv' || ext === '.txt') {
     if (isZip) fail('This file looks like an Excel workbook. Rename it to .xlsx or export it as CSV.');
-    sheets = parseCsv(buf, path.basename(filename, ext) || 'Sheet1');
   } else {
     fail('Upload a .csv or .xlsx file.');
   }
+}
+
+/** Reads an uploaded CSV or .xlsx file into header-aligned string rows. Nothing in the file is executed. */
+export async function parseUpload(buf: Buffer, filename: string): Promise<ParsedSheet[]> {
+  checkFile(buf, filename);
+  const ext = path.extname(filename).toLowerCase();
+  const sheets = ext === '.xlsx' || ext === '.xlsm' ? await parseXlsx(buf) : parseCsv(buf, path.basename(filename, ext) || 'Sheet1');
   if (!sheets.length) fail('No rows were found in the file.');
   return sheets;
 }

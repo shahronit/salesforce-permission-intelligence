@@ -13,6 +13,7 @@ import Personas from './pages/Personas';
 import PersonaView from './pages/PersonaView';
 import Comparisons from './pages/Comparisons';
 import Validate from './pages/Validate';
+import MatrixSync from './pages/MatrixSync';
 import Schedules from './pages/Schedules';
 import Dictionary from './pages/Dictionary';
 import Audit from './pages/Audit';
@@ -160,6 +161,7 @@ export default function App() {
             <Route path="/personas/:id" element={<PersonaView />} />
             <Route path="/comparisons" element={<Comparisons />} />
             <Route path="/validate" element={<Validate />} />
+            <Route path="/matrix" element={<MatrixSync />} />
             <Route path="/dictionary" element={<Dictionary />} />
             <Route path="/audit" element={<Audit />} />
             <Route path="/settings" element={<Settings />} />

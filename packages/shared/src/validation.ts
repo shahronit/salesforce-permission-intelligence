@@ -217,6 +217,32 @@ export const ACCESS_TYPES: AccessTypeDef[] = [
     subjects: PEOPLE,
     example: { subject: 'jane.doe@example.com', group: 'Sales_Team', member: 'TRUE' },
   },
+  {
+    id: 'user_role',
+    label: 'Role',
+    coverage: [],
+    fields: [
+      SUBJECT,
+      SUBJECT_TYPE,
+      { id: 'role', label: 'Role (name or developer name)', kind: 'text', required: true, synonyms: ['role', 'user role', 'role name', 'role developer name'] },
+      flag('has_role', 'Has role (blank column means expected)', ['has role', 'role assigned']),
+    ],
+    subjects: PEOPLE,
+    example: { subject: 'jane.doe@example.com', role: 'Sales Manager', has_role: 'TRUE' },
+  },
+  {
+    id: 'user_profile',
+    label: 'Profile assignment',
+    coverage: [],
+    fields: [
+      SUBJECT,
+      SUBJECT_TYPE,
+      { id: 'profile', label: 'Profile name', kind: 'text', required: true, synonyms: ['profile', 'profile name', 'assigned profile', 'user profile'] },
+      flag('has_profile', 'Has profile (blank column means expected)', ['has profile', 'profile assigned']),
+    ],
+    subjects: PEOPLE,
+    example: { subject: 'jane.doe@example.com', profile: 'Standard User', has_profile: 'TRUE' },
+  },
 ];
 
 export function accessTypeDef(id: string): AccessTypeDef | undefined {

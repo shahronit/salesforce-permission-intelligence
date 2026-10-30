@@ -1,0 +1,1141 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { SUBJECT_TYPES, WIDE_ACCESS_TYPES, accessTypeDef, type SubjectType } from '@spi/shared';
+import { api, apiUpload } from '../api';
+import { Button, Card, ErrorBanner, PageHeader, StatusBadge, Table } from '../components';
+import { LongMapping, SELECT, SheetCard, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
+import { DownloadLink } from './RunFiles';
+
+const INPUT = 'mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-sm';
+
+type LastTest = { ok: boolean; message: string; at: string } | null;
+type Integrations = {
+  jira: {
+    configured: boolean;
+    baseUrl?: string;
+    authType?: 'cloud' | 'pat';
+    email?: string;
+    pollMinutes?: number;
+    tokenHint?: string | null;
+    lastTest?: LastTest;
+    lastPoll: { at: string; found: number; queued: number; errors: string[] } | null;
+  };
+  google: {
+    configured: boolean;
+    oauthClient: boolean;
+    mode?: 'user' | 'service_account';
+    clientEmail?: string;
+    account?: string | null;
+    quotaProject?: string | null;
+    via?: 'gcloud' | 'file';
+    lastTest?: LastTest;
+  };
+  microsoft: { configured: boolean; tenantId?: string; clientId?: string; secretHint?: string | null; lastTest?: LastTest };
+};
+
+type Preview = { sourceKind: 'google' | 'sharepoint' | 'upload_xlsx' | 'upload_csv'; sourceRef: string; title: string; sheets: SheetMeta[] };
+type WideConfig = { accessType: string; subjectType: SubjectType | ''; itemColumn: string; objectColumn: string; subjectColumns: string[] };
+type TabConfig = { layout: 'long' | 'wide'; long: SheetConfig; wide: WideConfig };
+
+type LinkView = {
+  id: string;
+  name: string;
+  sourceKind: Preview['sourceKind'];
+  sourceRef: string | null;
+  sourceTitle: string | null;
+  environmentId: string;
+  environmentAlias: string | null;
+  environmentLabel: string | null;
+  scopeSummary: string;
+  sheets: Array<{ sheetName: string; include: boolean; layout?: string }>;
+  jiraJql: string;
+  triggerStatus: string;
+  allowedMovers: string[];
+  commentOnTicket: boolean;
+  enabled: boolean;
+  lastSyncedAt: string | null;
+};
+
+type SyncView = {
+  id: string;
+  link_id: string;
+  link_name: string | null;
+  source_kind: string | null;
+  trigger: 'jira' | 'manual';
+  ticket_key: string;
+  ticket_summary: string | null;
+  moved_by: string | null;
+  transitioned_at: string;
+  run_id: string | null;
+  run_name: string | null;
+  validation_id: string | null;
+  status: string;
+  stage: string | null;
+  error: string | null;
+  created_at: string;
+  output: { tabs: string[]; url: string | null; filename: string | null; changed: number; added: number; unchecked: number; comment: string | null } | null;
+};
+
+type RunRow = { id: string; name: string | null; status: string; environment_id?: string; environment_alias: string | null; started_at: string | null; created_at: string };
+type Env = { id: string; alias: string; label: string; org_name: string | null };
+
+const SOURCE_LABEL: Record<Preview['sourceKind'], string> = {
+  google: 'Google Sheet',
+  sharepoint: 'SharePoint / OneDrive',
+  upload_xlsx: 'Uploaded Excel',
+  upload_csv: 'Uploaded CSV',
+};
+const ACTIVE = new Set(['Queued', 'Extracting', 'Comparing', 'Writing']);
+
+function when(iso: string | null | undefined) {
+  return iso ? new Date(iso).toLocaleString() : '—';
+}
+
+function TestLine({ test }: { test?: LastTest }) {
+  if (!test) return null;
+  return (
+    <p className={`text-xs ${test.ok ? 'text-emerald-700' : 'text-red-700'}`}>
+      {test.ok ? 'Connected' : 'Failed'} · {when(test.at)}: {test.message}
+    </p>
+  );
+}
+
+function useIntegrationActions(kind: 'jira' | 'google' | 'microsoft') {
+  const qc = useQueryClient();
+  const done = () => void qc.invalidateQueries({ queryKey: ['integrations'] });
+  const save = useMutation({ mutationFn: (body: unknown) => api(`/api/integrations/${kind}`, { method: 'PUT', body: JSON.stringify(body) }), onSuccess: done });
+  const test = useMutation({ mutationFn: () => api<{ message: string }>(`/api/integrations/${kind}/test`, { method: 'POST' }), onSettled: done });
+  const remove = useMutation({ mutationFn: () => api(`/api/integrations/${kind}`, { method: 'DELETE' }), onSuccess: done });
+  return { save, test, remove };
+}
+
+function JiraCard({ cfg }: { cfg: Integrations['jira'] }) {
+  const qc = useQueryClient();
+  const { save, test, remove } = useIntegrationActions('jira');
+  const [baseUrl, setBaseUrl] = useState(cfg.baseUrl ?? '');
+  const [authType, setAuthType] = useState<'cloud' | 'pat'>(cfg.authType ?? 'cloud');
+  const [email, setEmail] = useState(cfg.email ?? '');
+  const [token, setToken] = useState('');
+  const [poll, setPoll] = useState(cfg.pollMinutes ?? 5);
+  const pollNow = useMutation({
+    mutationFn: () => api<{ found: number; queued: string[]; errors: string[] }>('/api/matrix/poll-now', { method: 'POST' }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['integrations'] });
+      void qc.invalidateQueries({ queryKey: ['matrix-syncs'] });
+    },
+  });
+  return (
+    <Card className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="font-semibold">Jira</h3>
+        <StatusBadge value={cfg.configured ? 'Connected' : 'Not connected'} />
+      </div>
+      <p className="text-xs text-slate-600">
+        The app checks Jira every few minutes for tickets moved to the trigger status of each link. It only reads tickets, unless a link asks for a comment.
+      </p>
+      <div className="grid gap-3 md:grid-cols-2">
+        <label className="text-sm">
+          Jira site address
+          <input aria-label="Jira site address" className={INPUT} placeholder="https://yourcompany.atlassian.net" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+        </label>
+        <label className="text-sm">
+          Sign-in type
+          <select aria-label="Jira sign-in type" className={SELECT} value={authType} onChange={(e) => setAuthType(e.target.value as 'cloud' | 'pat')}>
+            <option value="cloud">Jira Cloud: email and API token</option>
+            <option value="pat">Jira Data Center: personal access token</option>
+          </select>
+        </label>
+        {authType === 'cloud' ? (
+          <label className="text-sm">
+            Account email
+            <input aria-label="Jira account email" className={INPUT} value={email} onChange={(e) => setEmail(e.target.value)} />
+          </label>
+        ) : null}
+        <label className="text-sm">
+          {authType === 'cloud' ? 'API token' : 'Personal access token'}
+          <input
+            aria-label="Jira token"
+            type="password"
+            autoComplete="new-password"
+            className={INPUT}
+            placeholder={cfg.tokenHint ? `Saved (${cfg.tokenHint}). Leave blank to keep it.` : ''}
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+          />
+        </label>
+        <label className="text-sm">
+          Check every (minutes)
+          <input aria-label="Jira poll minutes" type="number" min={1} max={120} className={INPUT} value={poll} onChange={(e) => setPoll(Number(e.target.value) || 5)} />
+        </label>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          disabled={save.isPending || !baseUrl}
+          onClick={() => save.mutate({ baseUrl, authType, email, pollMinutes: poll, ...(token ? { token } : {}) }, { onSuccess: () => setToken('') })}
+        >
+          Save
+        </Button>
+        <Button variant="secondary" disabled={!cfg.configured || test.isPending} onClick={() => test.mutate()}>
+          {test.isPending ? 'Testing…' : 'Test'}
+        </Button>
+        <Button variant="secondary" disabled={!cfg.configured || pollNow.isPending} onClick={() => pollNow.mutate()}>
+          {pollNow.isPending ? 'Checking…' : 'Check Jira now'}
+        </Button>
+        {cfg.configured ? (
+          <Button variant="ghost" onClick={() => remove.mutate()}>
+            Remove
+          </Button>
+        ) : null}
+      </div>
+      <ErrorBanner error={(save.error ?? test.error ?? pollNow.error) as Error | null} />
+      <TestLine test={cfg.lastTest} />
+      {pollNow.data ? (
+        <p className="text-xs text-slate-700">
+          Found {pollNow.data.found} move(s), queued {pollNow.data.queued.length} sync(s).{pollNow.data.errors.length ? ` Problems: ${pollNow.data.errors.join('; ')}` : ''}
+        </p>
+      ) : cfg.lastPoll ? (
+        <p className="text-xs text-slate-500">
+          Last checked {when(cfg.lastPoll.at)}: {cfg.lastPoll.found} move(s), {cfg.lastPoll.queued} queued
+          {cfg.lastPoll.errors.length ? `. Problems: ${cfg.lastPoll.errors.join('; ')}` : '.'}
+        </p>
+      ) : null}
+    </Card>
+  );
+}
+
+type GcloudLogin = {
+  state: 'idle' | 'waiting' | 'completed' | 'failed';
+  message: string | null;
+  authUrl: string | null;
+  startedAt: string | null;
+  needsClient?: boolean;
+};
+type GcloudStatus = {
+  allowed: boolean;
+  version: string | null;
+  savedLogin: boolean;
+  command: string;
+  setupUrls?: { sheetsApi: string; consent: string; desktopClient: string };
+  login: GcloudLogin;
+};
+
+function GoogleCard({ cfg }: { cfg: Integrations['google'] }) {
+  const qc = useQueryClient();
+  const { save, test, remove } = useIntegrationActions('google');
+  const keyInput = useRef<HTMLInputElement>(null);
+  const clientInput = useRef<HTMLInputElement>(null);
+  const [quota, setQuota] = useState(cfg.quotaProject ?? '');
+  const [oauthClient, setOauthClient] = useState<{ name: string; json: string } | null>(null);
+  const [refresh, setRefresh] = useState(false);
+  const gcloud = useQuery({
+    queryKey: ['gcloud', refresh],
+    queryFn: () => api<GcloudStatus>(`/api/integrations/google/gcloud${refresh ? '?refresh=1' : ''}`),
+    refetchInterval: (q) => (q.state.data?.login.state === 'waiting' ? 2000 : false),
+  });
+  const g = gcloud.data;
+  const loginState = g?.login.state;
+  useEffect(() => {
+    if (loginState === 'completed' || loginState === 'failed') void qc.invalidateQueries({ queryKey: ['integrations'] });
+  }, [loginState, qc]);
+  const refreshAll = () => {
+    void qc.invalidateQueries({ queryKey: ['gcloud'] });
+    void qc.invalidateQueries({ queryKey: ['integrations'] });
+  };
+  const signIn = useMutation({
+    mutationFn: (opts: { useExisting: boolean; oauthClientJson?: string }) =>
+      api('/api/integrations/google/gcloud-login', {
+        method: 'POST',
+        body: JSON.stringify({
+          useExisting: opts.useExisting,
+          quotaProject: quota.trim(),
+          ...(opts.oauthClientJson ? { oauthClientJson: opts.oauthClientJson } : oauthClient ? { oauthClientJson: oauthClient.json } : {}),
+        }),
+      }),
+    onSuccess: () => {
+      setOauthClient(null);
+      refreshAll();
+    },
+  });
+  const hasClient = Boolean(cfg.oauthClient || oauthClient);
+  const showClientSetup = Boolean(g?.login.needsClient || !hasClient);
+  const cancel = useMutation({ mutationFn: () => api('/api/integrations/google/gcloud-login/cancel', { method: 'POST' }), onSuccess: refreshAll });
+  const saveQuota = useMutation({
+    mutationFn: () => api('/api/integrations/google', { method: 'PATCH', body: JSON.stringify({ quotaProject: quota.trim() }) }),
+    onSuccess: refreshAll,
+  });
+  const removeClient = useMutation({ mutationFn: () => api('/api/integrations/google/oauth-client', { method: 'DELETE' }), onSuccess: refreshAll });
+  const waiting = loginState === 'waiting';
+  const user = cfg.configured && cfg.mode === 'user';
+
+  return (
+    <Card className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="font-semibold">Google Sheets</h3>
+        <StatusBadge value={cfg.configured ? 'Connected' : 'Not connected'} />
+      </div>
+      {user ? (
+        <p className="text-sm">
+          Signed in as <strong>{cfg.account ?? 'your Google account'}</strong> ({cfg.via === 'file' ? 'credentials file' : 'gcloud'}). Matrix sheets you can edit can be
+          linked; there is nothing to share.
+        </p>
+      ) : cfg.configured ? (
+        <p className="text-sm">
+          Service account. Share sheets with: <code className="rounded bg-slate-100 px-1">{cfg.clientEmail}</code>
+        </p>
+      ) : (
+        <p className="text-xs text-slate-600">
+          Each person signs in with their own Google account through the Google Cloud CLI (gcloud). New tabs are added as that person, so they need edit access to
+          the matrix sheet.
+        </p>
+      )}
+
+      {!g ? null : !g.allowed ? (
+        <p className="text-xs text-slate-600">Signing in with gcloud only works when the app runs on your own computer. Upload a credentials file under Advanced.</p>
+      ) : !g.version ? (
+        <p className="text-xs text-amber-800">
+          gcloud was not found on this computer.{' '}
+          <a className="underline" href="https://cloud.google.com/sdk/docs/install" target="_blank" rel="noreferrer">
+            Install the Google Cloud CLI
+          </a>
+          , then{' '}
+          <button type="button" className="underline" onClick={() => (refresh ? void gcloud.refetch() : setRefresh(true))}>
+            check again
+          </button>
+          .
+        </p>
+      ) : (
+        <p className="text-xs text-slate-500">{g.version} found on this computer.</p>
+      )}
+
+      {showClientSetup && g?.allowed && g.version ? (
+        <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+          <p className="font-medium">Google blocks the Cloud SDK sign-in app from using Sheets. Sign in with your own Desktop OAuth client instead.</p>
+          <ol className="list-decimal space-y-1 pl-4">
+            <li>
+              <a className="underline" href={g.setupUrls?.sheetsApi ?? 'https://console.cloud.google.com/apis/library/sheets.googleapis.com'} target="_blank" rel="noreferrer">
+                Enable the Google Sheets API
+              </a>{' '}
+              on a Google Cloud project you own.
+            </li>
+            <li>
+              <a className="underline" href={g.setupUrls?.consent ?? 'https://console.cloud.google.com/apis/credentials/consent'} target="_blank" rel="noreferrer">
+                Open the OAuth consent screen
+              </a>
+              : user type External (or Internal for a Workspace org), app name Permission Intelligence, your email. Add your Google account as a test user.
+            </li>
+            <li>
+              <a className="underline" href={g.setupUrls?.desktopClient ?? 'https://console.cloud.google.com/apis/credentials/oauthclient'} target="_blank" rel="noreferrer">
+                Create an OAuth client
+              </a>{' '}
+              of type Desktop app, then download its JSON and upload it below. Sign-in starts as soon as the file is chosen.
+            </li>
+          </ol>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" onClick={() => clientInput.current?.click()}>
+              Upload OAuth client (.json)
+            </Button>
+            {oauthClient ? <span>{oauthClient.name} will be used when you sign in.</span> : cfg.oauthClient ? <span>An OAuth client is saved. Sign in with Google.</span> : null}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={!g?.allowed || !g.version || waiting || signIn.isPending || !hasClient} onClick={() => signIn.mutate({ useExisting: false })}>
+          {waiting ? 'Waiting for sign-in…' : user ? 'Sign in again' : 'Sign in with Google'}
+        </Button>
+        {g?.savedLogin && !waiting ? (
+          <Button variant="secondary" disabled={signIn.isPending} onClick={() => signIn.mutate({ useExisting: true })}>
+            Use current gcloud login
+          </Button>
+        ) : null}
+        <Button variant="secondary" disabled={!cfg.configured || test.isPending} onClick={() => test.mutate()}>
+          {test.isPending ? 'Testing…' : 'Test'}
+        </Button>
+        {cfg.configured ? (
+          <Button variant="ghost" onClick={() => remove.mutate()}>
+            {user ? 'Sign out' : 'Remove'}
+          </Button>
+        ) : null}
+      </div>
+
+      {waiting ? (
+        <div className="space-y-1 rounded-md border border-blue-200 bg-blue-50 p-2 text-sm text-blue-900">
+          <p>{g?.login.message}</p>
+          <p className="flex flex-wrap gap-3 text-xs">
+            {g?.login.authUrl ? (
+              <a className="underline" href={g.login.authUrl} target="_blank" rel="noreferrer">
+                Open the Google sign-in page
+              </a>
+            ) : null}
+            <button type="button" className="underline" onClick={() => cancel.mutate()}>
+              Cancel sign-in
+            </button>
+          </p>
+        </div>
+      ) : g?.login.state === 'failed' && g.login.message ? (
+        <p className="text-xs text-red-700">{g.login.message}</p>
+      ) : g?.login.state === 'completed' && g.login.message ? (
+        <p className="text-xs text-emerald-700">{g.login.message}</p>
+      ) : null}
+
+      <details className="text-sm">
+        <summary className="cursor-pointer text-slate-700">Advanced</summary>
+        <div className="mt-2 space-y-3">
+          <label className="block text-xs">
+            Quota project (optional)
+            <span className="flex gap-2">
+              <input aria-label="Google quota project" className={INPUT} placeholder="my-project-123" value={quota} onChange={(e) => setQuota(e.target.value)} />
+              {user ? (
+                <Button variant="secondary" disabled={saveQuota.isPending || quota.trim() === (cfg.quotaProject ?? '')} onClick={() => saveQuota.mutate()}>
+                  Save
+                </Button>
+              ) : null}
+            </span>
+            <span className="text-slate-500">
+              A Google Cloud project with the Google Sheets API enabled. Needed when Google says the Sheets API requires a quota project.
+            </span>
+          </label>
+          <div className="space-y-1 text-xs">
+            <p className="text-slate-600">
+              The Desktop OAuth client is stored encrypted on this computer and used for every person who signs in here. Remove it only if you need to replace the
+              file.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" onClick={() => clientInput.current?.click()}>
+                Upload OAuth client (.json)
+              </Button>
+              <input
+                ref={clientInput}
+                type="file"
+                aria-label="Google OAuth client file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!f) return;
+                  const json = await f.text();
+                  setOauthClient({ name: f.name, json });
+                  signIn.mutate({ useExisting: false, oauthClientJson: json });
+                }}
+              />
+              {oauthClient ? <span>{oauthClient.name} will be used when you sign in.</span> : cfg.oauthClient ? <span>An OAuth client is saved.</span> : null}
+              {cfg.oauthClient && !oauthClient ? (
+                <Button variant="ghost" disabled={removeClient.isPending} onClick={() => removeClient.mutate()}>
+                  Remove OAuth client
+                </Button>
+              ) : null}
+            </div>
+          </div>
+          {g ? (
+            <div className="space-y-1 text-xs">
+              <p className="text-slate-600">Or run this yourself in a terminal, then click "Use current gcloud login":</p>
+              <code className="block break-all rounded bg-slate-100 p-1">{g.command}</code>
+            </div>
+          ) : null}
+          <div className="space-y-1 text-xs">
+            <p className="text-slate-600">
+              Or upload a credentials file: a service account key (then share sheets with its email), or a gcloud login file from another computer.
+            </p>
+            <Button variant="secondary" disabled={save.isPending} onClick={() => keyInput.current?.click()}>
+              Upload key or credentials (.json)
+            </Button>
+            <input
+              ref={keyInput}
+              type="file"
+              aria-label="Google credentials file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) save.mutate({ serviceAccountJson: await f.text() });
+              }}
+            />
+          </div>
+        </div>
+      </details>
+      <ErrorBanner error={(signIn.error ?? save.error ?? test.error ?? cancel.error ?? saveQuota.error ?? removeClient.error) as Error | null} />
+      <TestLine test={cfg.lastTest} />
+    </Card>
+  );
+}
+
+function MicrosoftCard({ cfg }: { cfg: Integrations['microsoft'] }) {
+  const { save, test, remove } = useIntegrationActions('microsoft');
+  const [tenantId, setTenant] = useState(cfg.tenantId ?? '');
+  const [clientId, setClient] = useState(cfg.clientId ?? '');
+  const [secret, setSecret] = useState('');
+  return (
+    <Card className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="font-semibold">SharePoint and OneDrive</h3>
+        <StatusBadge value={cfg.configured ? 'Connected' : 'Not connected'} />
+      </div>
+      <p className="text-xs text-slate-600">
+        An Azure app registration with Microsoft Graph application permission Files.ReadWrite.All (or Sites.Selected for the matrix site), granted by an
+        admin.
+      </p>
+      <div className="grid gap-3 md:grid-cols-3">
+        <label className="text-sm">
+          Tenant ID
+          <input aria-label="Microsoft tenant ID" className={INPUT} value={tenantId} onChange={(e) => setTenant(e.target.value)} />
+        </label>
+        <label className="text-sm">
+          Client (application) ID
+          <input aria-label="Microsoft client ID" className={INPUT} value={clientId} onChange={(e) => setClient(e.target.value)} />
+        </label>
+        <label className="text-sm">
+          Client secret
+          <input
+            aria-label="Microsoft client secret"
+            type="password"
+            autoComplete="new-password"
+            className={INPUT}
+            placeholder={cfg.secretHint ? `Saved (${cfg.secretHint})` : ''}
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          disabled={save.isPending || !tenantId || !clientId}
+          onClick={() => save.mutate({ tenantId, clientId, ...(secret ? { clientSecret: secret } : {}) }, { onSuccess: () => setSecret('') })}
+        >
+          Save
+        </Button>
+        <Button variant="secondary" disabled={!cfg.configured || test.isPending} onClick={() => test.mutate()}>
+          {test.isPending ? 'Testing…' : 'Test'}
+        </Button>
+        {cfg.configured ? (
+          <Button variant="ghost" onClick={() => remove.mutate()}>
+            Remove
+          </Button>
+        ) : null}
+      </div>
+      <ErrorBanner error={(save.error ?? test.error) as Error | null} />
+      <TestLine test={cfg.lastTest} />
+    </Card>
+  );
+}
+
+function initialTab(s: SheetMeta): TabConfig {
+  const long = initialConfig(s);
+  const w = s.wide;
+  const wide: WideConfig = {
+    accessType: w?.accessType ?? '',
+    subjectType: 'profile',
+    itemColumn: w?.itemColumn ?? '',
+    objectColumn: w?.objectColumn ?? '',
+    subjectColumns: w?.subjectColumns ?? [],
+  };
+  if (!s.detected && w) return { layout: 'wide', long, wide };
+  return { layout: 'long', long, wide };
+}
+
+export function wideProblems(s: SheetMeta, w: WideConfig) {
+  const problems: string[] = [];
+  const def = accessTypeDef(w.accessType);
+  if (!def) return ['Choose what the matrix lists'];
+  if (!w.itemColumn) problems.push('Choose the column that names each item');
+  if (!w.subjectColumns.length) problems.push('Choose at least one subject column');
+  if (w.subjectColumns.includes(w.itemColumn) || (w.objectColumn && w.subjectColumns.includes(w.objectColumn))) {
+    problems.push('The item and object columns cannot also be subject columns');
+  }
+  if (!w.subjectType) problems.push('Choose what the subject columns are');
+  else if (!def.subjects.includes(w.subjectType)) problems.push(`${def.label} cannot be checked for a ${w.subjectType.replace('_', ' ')}`);
+  for (const h of [w.itemColumn, w.objectColumn, ...w.subjectColumns]) if (h && !s.headers.includes(h)) problems.push(`Column "${h}" is not in the sheet`);
+  return problems;
+}
+
+function WideMapping({ sheet, config, onChange }: { sheet: SheetMeta; config: WideConfig; onChange: (c: WideConfig) => void }) {
+  const def = accessTypeDef(config.accessType);
+  const needsObject = config.accessType === 'field_permissions' || config.accessType === 'record_types';
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 md:grid-cols-3">
+        <label className="text-sm">
+          The matrix lists
+          <select aria-label={`Matrix access type for ${sheet.name}`} className={SELECT} value={config.accessType} onChange={(e) => onChange({ ...config, accessType: e.target.value })}>
+            <option value="">Choose…</option>
+            {WIDE_ACCESS_TYPES.map((id) => (
+              <option key={id} value={id}>
+                {accessTypeDef(id)?.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-sm">
+          Each subject column is a
+          <select
+            aria-label={`Matrix subject type for ${sheet.name}`}
+            className={SELECT}
+            value={config.subjectType}
+            onChange={(e) => onChange({ ...config, subjectType: e.target.value as SubjectType })}
+          >
+            <option value="">Choose…</option>
+            {SUBJECT_TYPES.filter((s) => !def || def.subjects.includes(s.id)).map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-sm">
+          Item column *
+          <select aria-label={`Matrix item column for ${sheet.name}`} className={SELECT} value={config.itemColumn} onChange={(e) => onChange({ ...config, itemColumn: e.target.value })}>
+            <option value="">Choose…</option>
+            {sheet.headers.map((h) => (
+              <option key={h} value={h}>
+                {h}
+              </option>
+            ))}
+          </select>
+        </label>
+        {needsObject ? (
+          <label className="text-sm">
+            Object column (if items are not Object.Name)
+            <select aria-label={`Matrix object column for ${sheet.name}`} className={SELECT} value={config.objectColumn} onChange={(e) => onChange({ ...config, objectColumn: e.target.value })}>
+              <option value="">— none —</option>
+              {sheet.headers.map((h) => (
+                <option key={h} value={h}>
+                  {h}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+      </div>
+      <fieldset className="text-sm">
+        <legend className="text-slate-700">Subject columns (the header is the profile, permission set, user, or persona name)</legend>
+        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+          {sheet.headers
+            .filter((h) => h !== config.itemColumn && h !== config.objectColumn)
+            .map((h) => (
+              <label key={h} className="flex items-center gap-1 text-xs">
+                <input
+                  type="checkbox"
+                  aria-label={`Subject column ${h}`}
+                  checked={config.subjectColumns.includes(h)}
+                  onChange={(e) =>
+                    onChange({ ...config, subjectColumns: e.target.checked ? [...config.subjectColumns, h] : config.subjectColumns.filter((x) => x !== h) })
+                  }
+                />
+                {h}
+              </label>
+            ))}
+        </div>
+      </fieldset>
+      <p className="text-xs text-slate-500">
+        Object cells use letters such as CRED, CRUD, R, "R E", plus VA and MA for View All and Modify All. Field cells use R or RE/RW (or Read, Edit). Other
+        matrices use Yes/No, TRUE/FALSE, or x/blank. A blank cell means no access is expected.
+      </p>
+    </div>
+  );
+}
+
+function tabProblems(s: SheetMeta, t: TabConfig) {
+  return t.layout === 'wide' ? wideProblems(s, t.wide) : configProblems(s, t.long);
+}
+
+function LinkWizard({ onDone }: { onDone: () => void }) {
+  const qc = useQueryClient();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [url, setUrl] = useState('');
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [tabs, setTabs] = useState<TabConfig[]>([]);
+  const [include, setInclude] = useState<boolean[]>([]);
+  const [name, setName] = useState('');
+  const [environmentId, setEnvironmentId] = useState('');
+  const [scopeRun, setScopeRun] = useState('');
+  const [jql, setJql] = useState('');
+  const [status, setStatus] = useState('Ready for QA');
+  const [movers, setMovers] = useState('');
+  const [comment, setComment] = useState(false);
+  const envs = useQuery({ queryKey: ['environments'], queryFn: () => api<Env[]>('/api/environments') });
+  const runs = useQuery({ queryKey: ['runs'], queryFn: () => api<RunRow[]>('/api/runs') });
+  const envRuns = useMemo(
+    () => (runs.data ?? []).filter((r) => r.status.startsWith('Completed') && (!environmentId || r.environment_id === environmentId)),
+    [runs.data, environmentId],
+  );
+
+  const take = (p: Preview) => {
+    setPreview(p);
+    const t = p.sheets.map(initialTab);
+    setTabs(t);
+    setInclude(p.sheets.map((s, i) => Boolean(s.detected) || (t[i].layout === 'wide' && Boolean(s.wide))));
+    setName((n) => n || p.title.replace(/\.(xlsx|csv)$/i, ''));
+  };
+  const fromUrl = useMutation({ mutationFn: () => api<Preview>('/api/matrix/preview', { method: 'POST', body: JSON.stringify({ url }) }), onSuccess: take });
+  const fromFile = useMutation({ mutationFn: (f: File) => apiUpload<Preview>('/api/matrix/preview/upload', f), onSuccess: take });
+
+  const problems = preview ? preview.sheets.map((s, i) => (include[i] ? tabProblems(s, tabs[i]) : [])) : [];
+  const ready = preview && include.some(Boolean) && problems.every((p) => !p.length) && name.trim() && environmentId && status.trim();
+  const save = useMutation({
+    mutationFn: () =>
+      api('/api/matrix/links', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          sourceKind: preview!.sourceKind,
+          sourceRef: preview!.sourceRef,
+          sourceTitle: preview!.title,
+          environmentId,
+          scopeFromRunId: scopeRun || null,
+          jiraJql: jql,
+          triggerStatus: status.trim(),
+          allowedMovers: movers
+            .split(/[,;\n]/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          commentOnTicket: comment,
+          enabled: true,
+          sheets: preview!.sheets.map((s, i) => {
+            const t = tabs[i];
+            if (t.layout === 'wide') {
+              return {
+                layout: 'wide',
+                sheetName: s.name,
+                include: include[i],
+                accessType: t.wide.accessType || WIDE_ACCESS_TYPES[0],
+                subjectType: t.wide.subjectType || 'profile',
+                itemColumn: t.wide.itemColumn || s.headers[0],
+                ...(t.wide.objectColumn ? { objectColumn: t.wide.objectColumn } : {}),
+                subjectColumns: t.wide.subjectColumns.length ? t.wide.subjectColumns : [s.headers[s.headers.length - 1]],
+              };
+            }
+            return {
+              layout: 'long',
+              sheetName: s.name,
+              include: include[i],
+              accessType: t.long.accessType || 'object_permissions',
+              subjectType: t.long.subjectType || 'profile',
+              mapping: t.long.mapping,
+            };
+          }),
+        }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['matrix-links'] });
+      onDone();
+    },
+  });
+
+  return (
+    <Card className="space-y-4">
+      <h2 className="text-lg font-semibold">New matrix link</h2>
+      <section className="space-y-2">
+        <h3 className="text-sm font-semibold">1. The security matrix</h3>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-[24rem] flex-1 text-sm">
+            Google Sheets or SharePoint/OneDrive link
+            <input
+              aria-label="Matrix link"
+              className={INPUT}
+              placeholder="https://docs.google.com/spreadsheets/d/… or https://yourcompany.sharepoint.com/…"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </label>
+          <Button disabled={!url.trim() || fromUrl.isPending} onClick={() => fromUrl.mutate()}>
+            {fromUrl.isPending ? 'Reading…' : 'Read sheet'}
+          </Button>
+          <span className="px-1 text-sm text-slate-500">or</span>
+          <Button variant="secondary" disabled={fromFile.isPending} onClick={() => fileInput.current?.click()}>
+            {fromFile.isPending ? 'Reading…' : 'Upload Excel or CSV'}
+          </Button>
+          <input
+            ref={fileInput}
+            type="file"
+            aria-label="Upload matrix file"
+            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) fromFile.mutate(f);
+            }}
+          />
+        </div>
+        <ErrorBanner error={(fromUrl.error ?? fromFile.error) as Error | null} />
+        {preview ? (
+          <p className="text-sm text-slate-700">
+            {SOURCE_LABEL[preview.sourceKind]}: <strong>{preview.title}</strong>, {preview.sheets.length} tab(s).{' '}
+            {preview.sourceKind.startsWith('upload')
+              ? 'Each sync gives you an updated copy to download (charts and pivot tables may not carry over).'
+              : 'Each sync adds new tabs to this file; existing tabs are never changed.'}
+          </p>
+        ) : null}
+      </section>
+
+      {preview ? (
+        <>
+          <section className="space-y-3">
+            <h3 className="text-sm font-semibold">2. Map the tabs</h3>
+            {preview.sheets.map((s, i) => {
+              const t = tabs[i];
+              const setTab = (next: TabConfig) => setTabs((cur) => cur.map((x, j) => (j === i ? next : x)));
+              return (
+                <SheetCard
+                  key={s.name}
+                  sheet={s}
+                  include={include[i]}
+                  onInclude={(v) => setInclude((cur) => cur.map((x, j) => (j === i ? v : x)))}
+                  problems={problems[i] ?? []}
+                  badge={
+                    s.detected || s.wide ? (
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-800 ring-1 ring-blue-200">
+                        Detected: {s.detected ? s.detected.accessTypeLabel : `${accessTypeDef(s.wide!.accessType)?.label} matrix`}
+                      </span>
+                    ) : undefined
+                  }
+                >
+                  <label className="block text-sm">
+                    Layout
+                    <select
+                      aria-label={`Layout for ${s.name}`}
+                      className={`${SELECT} max-w-md`}
+                      value={t.layout}
+                      onChange={(e) => setTab({ ...t, layout: e.target.value as TabConfig['layout'] })}
+                    >
+                      <option value="long">List: one row per subject and item</option>
+                      <option value="wide">Matrix: one row per item, one column per subject</option>
+                    </select>
+                  </label>
+                  {t.layout === 'wide' ? (
+                    <WideMapping sheet={s} config={t.wide} onChange={(wide) => setTab({ ...t, wide })} />
+                  ) : (
+                    <LongMapping sheet={s} config={{ ...t.long, include: include[i] }} onChange={(long) => setTab({ ...t, long })} />
+                  )}
+                </SheetCard>
+              );
+            })}
+          </section>
+
+          <section className="space-y-2">
+            <h3 className="text-sm font-semibold">3. The org to check</h3>
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="text-sm">
+                Org connection *
+                <select
+                  aria-label="Org connection"
+                  className={SELECT}
+                  value={environmentId}
+                  onChange={(e) => {
+                    setEnvironmentId(e.target.value);
+                    setScopeRun('');
+                  }}
+                >
+                  <option value="">Choose…</option>
+                  {(envs.data ?? []).map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.alias} ({e.label}){e.org_name ? ` — ${e.org_name}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-sm">
+                What to extract
+                <select aria-label="Extraction scope" className={SELECT} value={scopeRun} onChange={(e) => setScopeRun(e.target.value)} disabled={!environmentId}>
+                  <option value="">Whole org, default categories</option>
+                  {envRuns.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      Same scope as: {r.name || r.id} ({when(r.started_at ?? r.created_at)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <p className="text-xs text-slate-500">Each sync runs a fresh read-only extraction of this org, then compares it with the matrix.</p>
+          </section>
+
+          <section className="space-y-2">
+            <h3 className="text-sm font-semibold">4. Jira trigger</h3>
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="text-sm">
+                Link name *
+                <input aria-label="Link name" className={INPUT} maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
+              </label>
+              <label className="text-sm">
+                Start when a ticket moves to *
+                <input aria-label="Trigger status" className={INPUT} value={status} onChange={(e) => setStatus(e.target.value)} />
+              </label>
+              <label className="text-sm md:col-span-2">
+                Only tickets matching this JQL (optional)
+                <input
+                  aria-label="Jira filter"
+                  className={INPUT}
+                  placeholder='project = SF AND component = "Security"'
+                  value={jql}
+                  onChange={(e) => setJql(e.target.value)}
+                />
+              </label>
+              <label className="text-sm md:col-span-2">
+                Only when moved by (optional; Jira emails, account IDs, or names, comma-separated)
+                <input aria-label="Allowed movers" className={INPUT} placeholder="dev.lead@example.com, architect@example.com" value={movers} onChange={(e) => setMovers(e.target.value)} />
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" aria-label="Comment on ticket" checked={comment} onChange={(e) => setComment(e.target.checked)} />
+                Add a comment to the ticket when the matrix is updated
+              </label>
+            </div>
+          </section>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <Button disabled={!ready || save.isPending} onClick={() => save.mutate()}>
+              {save.isPending ? 'Saving…' : 'Save link'}
+            </Button>
+            <Button variant="ghost" onClick={onDone}>
+              Cancel
+            </Button>
+            {!include.some(Boolean) ? <span className="text-sm text-slate-500">Include at least one tab.</span> : null}
+          </div>
+          <ErrorBanner error={save.error as Error | null} />
+        </>
+      ) : (
+        <div>
+          <Button variant="ghost" onClick={onDone}>
+            Cancel
+          </Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function RunNow({ link }: { link: LinkView }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [ticket, setTicket] = useState('');
+  const [runId, setRunId] = useState('');
+  const runs = useQuery({ queryKey: ['runs'], queryFn: () => api<RunRow[]>('/api/runs'), enabled: open });
+  const run = useMutation({
+    mutationFn: () => api('/api/matrix/links/' + link.id + '/run', { method: 'POST', body: JSON.stringify({ ticketKey: ticket, ...(runId ? { runId } : {}) }) }),
+    onSuccess: () => {
+      setOpen(false);
+      setTicket('');
+      void qc.invalidateQueries({ queryKey: ['matrix-syncs'] });
+    },
+  });
+  if (!open) {
+    return (
+      <Button variant="secondary" onClick={() => setOpen(true)}>
+        Run now…
+      </Button>
+    );
+  }
+  const own = (runs.data ?? []).filter((r) => r.status.startsWith('Completed') && r.environment_id === link.environmentId);
+  return (
+    <div className="space-y-2 rounded-md border border-slate-200 p-2">
+      <input aria-label={`Ticket key for ${link.name}`} className={INPUT} placeholder="PROJ-123" value={ticket} onChange={(e) => setTicket(e.target.value.toUpperCase())} />
+      <select aria-label={`Run for ${link.name}`} className={SELECT} value={runId} onChange={(e) => setRunId(e.target.value)}>
+        <option value="">Extract again now (read-only)</option>
+        {own.map((r) => (
+          <option key={r.id} value={r.id}>
+            Use existing run: {r.name || r.id}
+          </option>
+        ))}
+      </select>
+      <div className="flex gap-2">
+        <Button disabled={!ticket.trim() || run.isPending} onClick={() => run.mutate()}>
+          Start
+        </Button>
+        <Button variant="ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+      <ErrorBanner error={run.error as Error | null} />
+    </div>
+  );
+}
+
+function LinksList({ links }: { links: LinkView[] }) {
+  const qc = useQueryClient();
+  const refresh = () => void qc.invalidateQueries({ queryKey: ['matrix-links'] });
+  const toggle = useMutation({
+    mutationFn: (l: LinkView) => api(`/api/matrix/links/${l.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !l.enabled }) }),
+    onSuccess: refresh,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => api(`/api/matrix/links/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      refresh();
+      void qc.invalidateQueries({ queryKey: ['matrix-syncs'] });
+    },
+  });
+  return (
+    <>
+      <Table
+        headers={['Link', 'Sheet', 'Org', 'Jira trigger', 'Last sync', 'Active', '']}
+        rows={links.map((l) => [
+          <span className="font-medium">{l.name}</span>,
+          <span>
+            {SOURCE_LABEL[l.sourceKind]}
+            <span className="block break-all text-xs text-slate-500">
+              {l.sourceRef ? (
+                <a className="text-blue-700 underline" href={l.sourceRef} target="_blank" rel="noreferrer">
+                  {l.sourceTitle || 'Open sheet'}
+                </a>
+              ) : (
+                l.sourceTitle
+              )}
+              {' · '}
+              {l.sheets.filter((s) => s.include).length} tab(s)
+            </span>
+          </span>,
+          <span>
+            {l.environmentAlias ?? l.environmentId}
+            <span className="block text-xs text-slate-500">
+              {l.environmentLabel} · {l.scopeSummary}
+            </span>
+          </span>,
+          <span>
+            Moved to "{l.triggerStatus}"
+            <span className="block break-all text-xs text-slate-500">{l.jiraJql || 'Any ticket'}</span>
+            {l.allowedMovers.length ? <span className="block text-xs text-slate-500">By: {l.allowedMovers.join(', ')}</span> : null}
+          </span>,
+          when(l.lastSyncedAt),
+          <label className="flex items-center gap-1 text-xs">
+            <input type="checkbox" aria-label={`Active ${l.name}`} checked={l.enabled} onChange={() => toggle.mutate(l)} />
+            {l.enabled ? 'On' : 'Off'}
+          </label>,
+          <div className="flex flex-col gap-2">
+            <RunNow link={l} />
+            <Button variant="ghost" disabled={remove.isPending} onClick={() => window.confirm(`Delete the link "${l.name}" and its sync history?`) && remove.mutate(l.id)}>
+              Delete
+            </Button>
+          </div>,
+        ])}
+      />
+      <ErrorBanner error={(toggle.error ?? remove.error) as Error | null} />
+    </>
+  );
+}
+
+function SyncHistory() {
+  const qc = useQueryClient();
+  const syncs = useQuery({
+    queryKey: ['matrix-syncs'],
+    queryFn: () => api<SyncView[]>('/api/matrix/syncs'),
+    refetchInterval: (q) => ((q.state.data ?? []).some((s) => ACTIVE.has(s.status)) ? 3000 : 30000),
+  });
+  const retry = useMutation({
+    mutationFn: (id: string) => api(`/api/matrix/syncs/${id}/retry`, { method: 'POST' }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['matrix-syncs'] }),
+  });
+  const rows = syncs.data ?? [];
+  const finished = rows.filter((s) => !ACTIVE.has(s.status)).length;
+  useEffect(() => {
+    void qc.invalidateQueries({ queryKey: ['matrix-links'] });
+  }, [finished, qc]);
+  if (!rows.length) return <p className="text-sm text-slate-500">No syncs yet. They appear here when a ticket moves to the trigger status, or when you use Run now.</p>;
+  return (
+    <>
+      <Table
+        headers={['Ticket', 'Link', 'Triggered', 'Status', 'Result', 'Open']}
+        rows={rows.map((s) => [
+          <span>
+            <span className="font-medium">{s.ticket_key}</span>
+            {s.ticket_summary ? <span className="block text-xs text-slate-500">{s.ticket_summary}</span> : null}
+          </span>,
+          s.link_name ?? '—',
+          <span>
+            {s.trigger === 'jira' ? `Jira, by ${s.moved_by ?? 'unknown'}` : 'Run now'}
+            <span className="block text-xs text-slate-500">{when(s.transitioned_at)}</span>
+          </span>,
+          <span>
+            <StatusBadge value={s.status} />
+            {s.stage && ACTIVE.has(s.status) ? <span className="block text-xs text-slate-500">{s.stage}</span> : null}
+            {s.error ? <span className="block max-w-xs text-xs text-red-700">{s.error}</span> : null}
+          </span>,
+          s.output ? (
+            <span className="text-xs">
+              {s.output.changed} changed · {s.output.added} added · {s.output.unchecked} not checked
+              <span className="block text-slate-500">Tabs: {s.output.tabs.join(', ')}</span>
+              {s.output.comment ? <span className="block text-slate-500">Jira comment: {s.output.comment}</span> : null}
+            </span>
+          ) : (
+            '—'
+          ),
+          <div className="flex flex-col gap-1 text-sm">
+            {s.output?.url ? (
+              <a className="text-blue-700 underline" href={s.output.url} target="_blank" rel="noreferrer">
+                Open updated sheet
+              </a>
+            ) : null}
+            {s.output?.filename ? (
+              <DownloadLink primary href={`/api/matrix/syncs/${s.id}/download`}>
+                Download updated copy
+              </DownloadLink>
+            ) : null}
+            {s.validation_id && s.run_id && s.status === 'Completed' ? (
+              <Link className="text-blue-700 underline" to={`/validate?run=${encodeURIComponent(s.run_id)}&validation=${encodeURIComponent(s.validation_id)}`}>
+                Check results
+              </Link>
+            ) : null}
+            {s.run_id ? (
+              <Link className="text-blue-700 underline" to={`/results/${encodeURIComponent(s.run_id)}`}>
+                Run{s.run_name ? `: ${s.run_name}` : ''}
+              </Link>
+            ) : null}
+            {s.status === 'Failed' ? (
+              <Button variant="secondary" disabled={retry.isPending} onClick={() => retry.mutate(s.id)}>
+                Retry
+              </Button>
+            ) : null}
+          </div>,
+        ])}
+      />
+      <ErrorBanner error={retry.error as Error | null} />
+    </>
+  );
+}
+
+export default function MatrixSync() {
+  const integrations = useQuery({ queryKey: ['integrations'], queryFn: () => api<Integrations>('/api/integrations') });
+  const links = useQuery({ queryKey: ['matrix-links'], queryFn: () => api<LinkView[]>('/api/matrix/links') });
+  const [creating, setCreating] = useState(false);
+  const i = integrations.data;
+  return (
+    <>
+      <PageHeader
+        title="Security Matrix Sync"
+        subtitle="Link a security matrix (Google Sheet, SharePoint/OneDrive Excel, or an uploaded Excel or CSV) to an org. When a Jira ticket moves to Ready for QA, the org is extracted read-only, compared with the matrix, and a new tab with the org's current access is added, labelled with the ticket. Existing tabs and Salesforce are never changed."
+      />
+      <div className="space-y-6">
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold">Connections</h2>
+          <ErrorBanner error={integrations.error as Error | null} />
+          {i ? (
+            <div className="grid gap-4 xl:grid-cols-3">
+              <JiraCard key={`jira-${i.jira.baseUrl ?? ''}`} cfg={i.jira} />
+              <GoogleCard key={`google-${i.google.account ?? i.google.clientEmail ?? ''}-${i.google.quotaProject ?? ''}`} cfg={i.google} />
+              <MicrosoftCard key={`ms-${i.microsoft.clientId ?? ''}`} cfg={i.microsoft} />
+            </div>
+          ) : null}
+          <p className="text-xs text-slate-500">Credentials are encrypted on the server and never sent back to the browser. Uploaded Excel and CSV files need no connection.</p>
+        </section>
+
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold">Matrix links</h2>
+            {!creating ? <Button onClick={() => setCreating(true)}>New link</Button> : null}
+          </div>
+          {creating ? <LinkWizard onDone={() => setCreating(false)} /> : null}
+          {(links.data ?? []).length ? (
+            <LinksList links={links.data!} />
+          ) : !creating ? (
+            <p className="text-sm text-slate-500">No links yet. Add one to start syncing a matrix when tickets move to Ready for QA.</p>
+          ) : null}
+        </section>
+
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold">Sync history</h2>
+          <SyncHistory />
+        </section>
+      </div>
+    </>
+  );
+}

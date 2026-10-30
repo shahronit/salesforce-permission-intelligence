@@ -8,6 +8,9 @@ import { prepareHostedAuth, registerAuth, requireAuth } from './auth.js';
 import { registerRoutes } from './routes/index.js';
 import { markInterrupted } from './jobs/runner.js';
 import { loadSchedules } from './scheduler.js';
+import { restartJiraPoller, stopJiraPoller } from './matrix/poller.js';
+import { cancelGcloudLogin } from './integrations/gcloud.js';
+import { resumeSyncs } from './matrix/syncJob.js';
 import { seedFixtureEnvironment } from './seed.js';
 
 console.log('SPI server starting…');
@@ -53,11 +56,15 @@ if (fs.existsSync(config.webDist)) {
 }
 
 loadSchedules();
+resumeSyncs();
+restartJiraPoller();
 
 await app.listen({ host: config.host, port: config.port });
 app.log.info(`SPI listening on http://${config.host}:${config.port}`);
 
 const shutdown = async () => {
+  stopJiraPoller();
+  cancelGcloudLogin();
   markInterrupted();
   await app.close();
   process.exit(0);

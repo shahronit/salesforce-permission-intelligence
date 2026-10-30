@@ -176,6 +176,7 @@ export const NAV_ITEMS = [
   { id: 'personas', to: '/personas', label: 'Persona Management' },
   { id: 'comparisons', to: '/comparisons', label: 'Org Audit and Comparison' },
   { id: 'validate', to: '/validate', label: 'Validate Against Sheet' },
+  { id: 'matrix', to: '/matrix', label: 'Security Matrix Sync' },
   { id: 'dictionary', to: '/dictionary', label: 'Data Dictionary' },
   { id: 'audit', to: '/audit', label: 'Audit History' },
   { id: 'settings', to: '/settings', label: 'Settings' },

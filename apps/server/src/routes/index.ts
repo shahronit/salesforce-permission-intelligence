@@ -27,12 +27,17 @@ import { generateCustomExport } from '../reports/generate.js';
 import { pagedRows, tableColumns } from '../reports/rows.js';
 import { exportableSheets } from '../reports/sheets.js';
 import { registerValidationRoutes } from './validations.js';
+import { registerIntegrationRoutes } from './integrations.js';
+import { registerMatrixRoutes } from './matrix.js';
+import { buildSecurityMatrix, MATRIX_TABS, type MatrixTab } from '../matrix/matrixWorkbook.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
 
 export function registerRoutes(app: FastifyInstance) {
   registerValidationRoutes(app);
+  registerIntegrationRoutes(app);
+  registerMatrixRoutes(app);
 
   app.get('/api/health', async () => ({
     ok: true,
@@ -310,6 +315,24 @@ export function registerRoutes(app: FastifyInstance) {
       const result = await generateCustomExport(id, parsed.data);
       audit('file.custom_export', id, `${result.filename}: ${result.sheets} sheet(s), ${result.rows} row(s)`);
       return result;
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode ?? 500;
+      return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/runs/:id/security-matrix', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const requested = String((req.query as { tabs?: string }).tabs ?? '')
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const unknown = requested.filter((t) => !(MATRIX_TABS as readonly string[]).includes(t));
+    if (unknown.length) return reply.code(400).send({ error: `Unknown tab(s): ${unknown.join(', ')}` });
+    try {
+      const out = await buildSecurityMatrix(id, requested.length ? (requested as MatrixTab[]) : undefined);
+      audit('file.security_matrix', id, `${out.filename}: ${out.tabs.join(', ')}`);
+      return reply.headers(downloadHeaders('xlsx', out.filename, out.buffer.length)).send(out.buffer);
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode ?? 500;
       return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) });

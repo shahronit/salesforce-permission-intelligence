@@ -9,7 +9,8 @@
     "start:test": "cross-env NODE_ENV=test SPI_GATEWAY=fixture SPI_DATA_DIR=../../.e2e-data SPI_PORT=4318 tsx src/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "verify:live": "tsx scripts/verifyLive.ts"
+    "verify:live": "tsx scripts/verifyLive.ts",
+    "seed:demo": "tsx scripts/seedDemo.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

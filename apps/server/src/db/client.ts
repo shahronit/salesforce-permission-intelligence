@@ -47,6 +47,7 @@ const ADDED_COLUMNS: Array<[table: string, column: string, type: string]> = [
   ['comparisons', 'left_label', 'TEXT'],
   ['comparisons', 'right_label', 'TEXT'],
   ['comparisons', 'batch_id', 'TEXT'],
+  ['validation_rows', 'actual_json', 'TEXT'],
 ];
 
 function migrate(conn: Database.Database) {

@@ -27,6 +27,9 @@ services:
         value: "true"
       - key: SPI_OPERATOR_PASSWORD
         sync: false
+      # Encrypts saved Jira, Google, and Microsoft credentials at rest.
+      - key: SPI_SECRET_KEY
+        sync: false
     disk:
       name: spi-data
       mountPath: /var/data

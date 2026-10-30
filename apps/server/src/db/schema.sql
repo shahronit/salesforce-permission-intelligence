@@ -525,8 +525,50 @@ CREATE TABLE IF NOT EXISTS validation_rows (
   actual TEXT,
   result TEXT NOT NULL,
   explanation TEXT,
+  actual_json TEXT,
   PRIMARY KEY (validation_id, seq)
 );
+
+CREATE TABLE IF NOT EXISTS matrix_links (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  source_kind TEXT NOT NULL,
+  source_ref TEXT NOT NULL,
+  source_title TEXT,
+  environment_id TEXT NOT NULL,
+  run_config_json TEXT NOT NULL,
+  sheets_json TEXT NOT NULL,
+  jira_jql TEXT,
+  trigger_status TEXT NOT NULL DEFAULT 'Ready for QA',
+  allowed_movers_json TEXT NOT NULL DEFAULT '[]',
+  comment_on_ticket INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_synced_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS matrix_syncs (
+  id TEXT PRIMARY KEY,
+  link_id TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  ticket_key TEXT NOT NULL,
+  ticket_summary TEXT,
+  moved_by TEXT,
+  transitioned_at TEXT NOT NULL,
+  reuse_run_id TEXT,
+  run_id TEXT,
+  validation_id TEXT,
+  status TEXT NOT NULL,
+  stage TEXT,
+  output_json TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  finished_at TEXT,
+  UNIQUE (link_id, ticket_key, transitioned_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_matrix_syncs_link ON matrix_syncs(link_id, created_at);
 
 CREATE TABLE IF NOT EXISTS schedules (
   id TEXT PRIMARY KEY,

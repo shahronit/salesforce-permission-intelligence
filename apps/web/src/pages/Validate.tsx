@@ -1,17 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  ACCESS_TYPES,
-  SUBJECT_TYPES,
-  VALIDATION_RESULTS,
-  accessTypeDef,
-  guessMapping,
-  mappingProblems,
-  type SubjectType,
-} from '@spi/shared';
+import { ACCESS_TYPES, SUBJECT_TYPES, VALIDATION_RESULTS, accessTypeDef, type SubjectType } from '@spi/shared';
 import { api, apiUpload } from '../api';
 import { Button, Card, ErrorBanner, PageHeader, Table } from '../components';
+import { LongMapping, SELECT, SheetCard, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
 import { DownloadLink } from './RunFiles';
 
 type RunRow = {
@@ -24,10 +17,7 @@ type RunRow = {
   created_at: string;
 };
 
-type Detected = { accessType: string; accessTypeLabel: string; subjectType: SubjectType | 'column' | null; mapping: Record<string, string> };
-type SheetMeta = { name: string; headers: string[]; rowCount: number; sample: string[][]; detected: Detected | null };
 type Upload = { id: string; filename: string; sheets: SheetMeta[] };
-type SheetConfig = { include: boolean; accessType: string; subjectType: SubjectType | 'column' | ''; mapping: Record<string, string> };
 type Summary = { total: number; byResult: Record<string, number>; byAccessType: Array<{ accessType: string; label: string; counts: Record<string, number> }> };
 
 const RESULT_STYLE: Record<string, string> = {
@@ -38,7 +28,7 @@ const RESULT_STYLE: Record<string, string> = {
   'Needs review': 'bg-amber-50 text-amber-800 ring-amber-200',
 };
 
-function ResultBadge({ value }: { value: string }) {
+export function ResultBadge({ value }: { value: string }) {
   const cls = RESULT_STYLE[value] ?? 'bg-slate-100 text-slate-700 ring-slate-200';
   return <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${cls}`}>{value}</span>;
 }
@@ -56,136 +46,6 @@ const RESULT_HELP: Record<string, string> = {
 function runLabel(r: RunRow) {
   const when = new Date(r.started_at ?? r.created_at).toLocaleString();
   return `${r.name?.trim() || r.id} — ${r.environment_alias ?? '?'} (${r.environment_label ?? 'Unknown'}) — ${when}`;
-}
-
-function initialConfig(s: SheetMeta): SheetConfig {
-  if (!s.detected) return { include: false, accessType: '', subjectType: '', mapping: {} };
-  return { include: true, accessType: s.detected.accessType, subjectType: s.detected.subjectType ?? '', mapping: { ...s.detected.mapping } };
-}
-
-function configProblems(s: SheetMeta, c: SheetConfig) {
-  const def = accessTypeDef(c.accessType);
-  if (!def) return ['Choose what this sheet lists'];
-  return mappingProblems(def, c, s.headers);
-}
-
-const SELECT = 'mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-sm';
-
-function SheetCard({ sheet, config, onChange }: { sheet: SheetMeta; config: SheetConfig; onChange: (c: SheetConfig) => void }) {
-  const def = accessTypeDef(config.accessType);
-  const problems = config.include ? configProblems(sheet, config) : [];
-  const setAccessType = (id: string) => {
-    const next = accessTypeDef(id);
-    if (!next) return onChange({ ...config, accessType: '', mapping: {} });
-    const mapping = { ...guessMapping(next, sheet.headers) };
-    for (const [k, v] of Object.entries(config.mapping)) if (next.fields.some((f) => f.id === k)) mapping[k] = v;
-    const subjectType = config.subjectType && (config.subjectType === 'column' || next.subjects.includes(config.subjectType)) ? config.subjectType : '';
-    onChange({ ...config, accessType: id, mapping, subjectType });
-  };
-  const setField = (field: string, header: string) => {
-    const mapping = { ...config.mapping };
-    if (header) mapping[field] = header;
-    else delete mapping[field];
-    onChange({ ...config, mapping });
-  };
-  return (
-    <Card className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-sm font-semibold">
-          <input
-            type="checkbox"
-            aria-label={`Check sheet ${sheet.name}`}
-            checked={config.include}
-            onChange={(e) => onChange({ ...config, include: e.target.checked })}
-          />
-          {sheet.name}
-          <span className="font-normal text-slate-500">{sheet.rowCount.toLocaleString()} rows</span>
-        </label>
-        {sheet.detected ? (
-          <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-800 ring-1 ring-blue-200">
-            Detected: {sheet.detected.accessTypeLabel}
-          </span>
-        ) : (
-          <span className="text-xs text-slate-500">Layout not recognized. Map the columns to include it.</span>
-        )}
-      </div>
-      {config.include ? (
-        <>
-          <div className="grid gap-3 md:grid-cols-2">
-            <label className="text-sm">
-              This sheet lists
-              <select aria-label={`Access type for ${sheet.name}`} className={SELECT} value={config.accessType} onChange={(e) => setAccessType(e.target.value)}>
-                <option value="">Choose…</option>
-                {ACCESS_TYPES.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="text-sm">
-              Each row is for a
-              <select
-                aria-label={`Subject type for ${sheet.name}`}
-                className={SELECT}
-                value={config.subjectType}
-                disabled={!def}
-                onChange={(e) => onChange({ ...config, subjectType: e.target.value as SheetConfig['subjectType'] })}
-              >
-                <option value="">Choose…</option>
-                {SUBJECT_TYPES.filter((s) => !def || def.subjects.includes(s.id)).map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-                <option value="column">Read from a column (mixed)</option>
-              </select>
-            </label>
-          </div>
-          {def ? (
-            <div className="grid gap-x-4 gap-y-2 md:grid-cols-3">
-              {def.fields
-                .filter((f) => f.kind !== 'subject_type' || config.subjectType === 'column')
-                .map((f) => (
-                  <label key={f.id} className="text-xs text-slate-700">
-                    {f.label}
-                    {f.required || (f.kind === 'subject_type' && config.subjectType === 'column') ? ' *' : ''}
-                    <select
-                      aria-label={`${sheet.name}: ${f.label}`}
-                      className={SELECT}
-                      value={config.mapping[f.id] ?? ''}
-                      onChange={(e) => setField(f.id, e.target.value)}
-                    >
-                      <option value="">— not mapped —</option>
-                      {sheet.headers.map((h) => (
-                        <option key={h} value={h}>
-                          {h}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-            </div>
-          ) : null}
-          {problems.length ? (
-            <ul className="list-disc space-y-0.5 pl-5 text-xs text-amber-800">
-              {problems.map((p) => (
-                <li key={p}>{p}</li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-xs text-emerald-700">Ready to check.</p>
-          )}
-        </>
-      ) : null}
-      <details className="text-xs">
-        <summary className="cursor-pointer text-slate-600">Preview first rows</summary>
-        <div className="mt-2">
-          <Table headers={sheet.headers} rows={sheet.sample.map((r) => r.map((c) => c || '—'))} />
-        </div>
-      </details>
-    </Card>
-  );
 }
 
 function MappingStep({ upload, onChecked }: { upload: Upload; onChecked: (id: string) => void }) {
@@ -221,9 +81,20 @@ function MappingStep({ upload, onChecked }: { upload: Upload; onChecked: (id: st
         {upload.filename}: {upload.sheets.length} sheet(s). Sheets in this app's export layout are mapped automatically. Flag columns accept TRUE/FALSE,
         Yes/No, Y/N, 1/0, or x/blank.
       </p>
-      {upload.sheets.map((s, i) => (
-        <SheetCard key={s.name} sheet={s} config={configs[i]} onChange={(c) => setConfigs((cur) => cur.map((x, j) => (j === i ? c : x)))} />
-      ))}
+      {upload.sheets.map((s, i) => {
+        const set = (c: SheetConfig) => setConfigs((cur) => cur.map((x, j) => (j === i ? c : x)));
+        return (
+          <SheetCard
+            key={s.name}
+            sheet={s}
+            include={configs[i].include}
+            onInclude={(include) => set({ ...configs[i], include })}
+            problems={configs[i].include ? configProblems(s, configs[i]) : []}
+          >
+            <LongMapping sheet={s} config={configs[i]} onChange={set} />
+          </SheetCard>
+        );
+      })}
       <Card className="flex flex-wrap items-end gap-3">
         <label className="text-sm">
           Name (optional)
@@ -468,6 +339,7 @@ export default function Validate() {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const runId = params.get('run') ?? '';
+  const linked = params.get('validation');
   const runs = useQuery({ queryKey: ['runs'], queryFn: () => api<RunRow[]>('/api/runs') });
   const completed = useMemo(() => (runs.data ?? []).filter((r) => r.status.startsWith('Completed')), [runs.data]);
   const history = useQuery({
@@ -476,7 +348,7 @@ export default function Validate() {
     enabled: Boolean(runId),
   });
   const [upload, setUpload] = useState<Upload | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(linked);
   const remove = useMutation({
     mutationFn: (id: string) => api(`/api/validations/${id}`, { method: 'DELETE' }),
     onSuccess: (_r, id) => {
