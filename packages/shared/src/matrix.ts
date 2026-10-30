@@ -127,12 +127,55 @@ export type MatrixLinkInput = z.infer<typeof matrixLinkSchema>;
 export const matrixRunSchema = z.object({
   ticketKey: z
     .string()
-    .trim()
-    .transform((s) => s.toUpperCase())
-    .refine((s) => JIRA_KEY.test(s), 'Enter a Jira ticket key such as PROJ-123'),
+    .optional()
+    .default('')
+    .transform((s) => s.trim().toUpperCase())
+    .refine((s) => s === '' || JIRA_KEY.test(s), 'Enter a Jira ticket key such as PROJ-123'),
   /** Check against this completed run instead of extracting again. */
   runId: z.string().min(1).optional(),
 });
 
 export const MATRIX_SYNC_STATUSES = ['Queued', 'Extracting', 'Comparing', 'Writing', 'Completed', 'Failed'] as const;
 export type MatrixSyncStatus = (typeof MATRIX_SYNC_STATUSES)[number];
+
+/** Org identity found in a matrix workbook (About / Read Me labels, or a Salesforce org Id anywhere in the grid). */
+export type SheetOrgHint = { orgIds: string[]; orgNames: string[] };
+
+export function normalizeOrgId(id: string) {
+  const s = id.trim().toUpperCase();
+  return s.length >= 15 ? s.slice(0, 15) : s;
+}
+
+/**
+ * Warning when the sheet names a different org than the connected one. Null when the sheet has no org identity,
+ * or when it matches. Does not block a sync.
+ */
+export function sheetOrgMismatch(
+  sheet: SheetOrgHint | null | undefined,
+  env: { verified_org_id?: string | null; org_name?: string | null; alias?: string | null; label?: string | null } | null | undefined,
+): string | null {
+  if (!sheet || (!sheet.orgIds.length && !sheet.orgNames.length) || !env) return null;
+  const connectedId = env.verified_org_id ? normalizeOrgId(env.verified_org_id) : '';
+  const connectedName = (env.org_name ?? '').trim();
+  const connected =
+    [connectedName || env.alias, env.label, connectedId ? `org ID ${connectedId}` : null].filter(Boolean).join(', ') || 'the connected org';
+
+  let mismatch = false;
+  if (sheet.orgIds.length && connectedId) {
+    mismatch = !sheet.orgIds.some((id) => normalizeOrgId(id) === connectedId);
+  } else if (!sheet.orgIds.length && sheet.orgNames.length && connectedName) {
+    const cn = connectedName.toLowerCase();
+    mismatch = !sheet.orgNames.some((n) => {
+      const s = n.toLowerCase();
+      return s === cn || s.includes(cn) || cn.includes(s);
+    });
+  }
+  if (!mismatch) return null;
+
+  const sheetDesc = sheet.orgIds.length
+    ? sheet.orgNames[0]
+      ? `${sheet.orgNames[0]} (org ID ${sheet.orgIds[0]})`
+      : `org ID ${sheet.orgIds[0]}`
+    : sheet.orgNames[0] ?? 'another org';
+  return `Results may be affected because the org and the sheet are different. The sheet appears to be for ${sheetDesc}, while this link uses ${connected}.`;
+}

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { SUBJECT_TYPES, WIDE_ACCESS_TYPES, accessTypeDef, type SubjectType } from '@spi/shared';
+import { SUBJECT_TYPES, WIDE_ACCESS_TYPES, accessTypeDef, sheetOrgMismatch, type SheetOrgHint, type SubjectType } from '@spi/shared';
 import { api, apiUpload } from '../api';
-import { Button, Card, ErrorBanner, PageHeader, StatusBadge, Table } from '../components';
+import { Button, Card, ErrorBanner, PageHeader, StatusBadge, Table, WarningBanner } from '../components';
 import { LongMapping, SELECT, SheetCard, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
 import { DownloadLink } from './RunFiles';
 
@@ -34,7 +34,13 @@ type Integrations = {
   microsoft: { configured: boolean; tenantId?: string; clientId?: string; secretHint?: string | null; lastTest?: LastTest };
 };
 
-type Preview = { sourceKind: 'google' | 'sharepoint' | 'upload_xlsx' | 'upload_csv'; sourceRef: string; title: string; sheets: SheetMeta[] };
+type Preview = {
+  sourceKind: 'google' | 'sharepoint' | 'upload_xlsx' | 'upload_csv';
+  sourceRef: string;
+  title: string;
+  sheets: SheetMeta[];
+  sheetOrg?: SheetOrgHint;
+};
 type WideConfig = { accessType: string; subjectType: SubjectType | ''; itemColumn: string; objectColumn: string; subjectColumns: string[] };
 type TabConfig = { layout: 'long' | 'wide'; long: SheetConfig; wide: WideConfig };
 
@@ -55,6 +61,7 @@ type LinkView = {
   commentOnTicket: boolean;
   enabled: boolean;
   lastSyncedAt: string | null;
+  orgWarning: string | null;
 };
 
 type SyncView = {
@@ -74,11 +81,20 @@ type SyncView = {
   stage: string | null;
   error: string | null;
   created_at: string;
-  output: { tabs: string[]; url: string | null; filename: string | null; changed: number; added: number; unchecked: number; comment: string | null } | null;
+  output: {
+    tabs: string[];
+    url: string | null;
+    filename: string | null;
+    changed: number;
+    added: number;
+    unchecked: number;
+    comment: string | null;
+    orgWarning?: string | null;
+  } | null;
 };
 
 type RunRow = { id: string; name: string | null; status: string; environment_id?: string; environment_alias: string | null; started_at: string | null; created_at: string };
-type Env = { id: string; alias: string; label: string; org_name: string | null };
+type Env = { id: string; alias: string; label: string; org_name: string | null; verified_org_id?: string | null };
 
 const SOURCE_LABEL: Record<Preview['sourceKind'], string> = {
   google: 'Google Sheet',
@@ -764,8 +780,8 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
           <p className="text-sm text-slate-700">
             {SOURCE_LABEL[preview.sourceKind]}: <strong>{preview.title}</strong>, {preview.sheets.length} tab(s).{' '}
             {preview.sourceKind.startsWith('upload')
-              ? 'Each sync gives you an updated copy to download (charts and pivot tables may not carry over).'
-              : 'Each sync adds new tabs to this file; existing tabs are never changed.'}
+              ? 'Each sync overwrites the stored file with an exact copy of the original tabs plus a sky-blue updated copy to download (charts and pivot tables may not carry over).'
+              : 'Each sync adds an exact copy of each checked tab (updated cells in sky blue); existing tabs are never changed.'}
           </p>
         ) : null}
       </section>
@@ -849,6 +865,16 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
               </label>
             </div>
             <p className="text-xs text-slate-500">Each sync runs a fresh read-only extraction of this org, then compares it with the matrix.</p>
+            <WarningBanner
+              message={
+                environmentId
+                  ? sheetOrgMismatch(
+                      preview.sheetOrg,
+                      (envs.data ?? []).find((e) => e.id === environmentId) ?? null,
+                    )
+                  : null
+              }
+            />
           </section>
 
           <section className="space-y-2">
@@ -912,7 +938,11 @@ function RunNow({ link }: { link: LinkView }) {
   const [runId, setRunId] = useState('');
   const runs = useQuery({ queryKey: ['runs'], queryFn: () => api<RunRow[]>('/api/runs'), enabled: open });
   const run = useMutation({
-    mutationFn: () => api('/api/matrix/links/' + link.id + '/run', { method: 'POST', body: JSON.stringify({ ticketKey: ticket, ...(runId ? { runId } : {}) }) }),
+    mutationFn: () =>
+      api('/api/matrix/links/' + link.id + '/run', {
+        method: 'POST',
+        body: JSON.stringify({ ticketKey: ticket.trim(), ...(runId ? { runId } : {}) }),
+      }),
     onSuccess: () => {
       setOpen(false);
       setTicket('');
@@ -929,7 +959,13 @@ function RunNow({ link }: { link: LinkView }) {
   const own = (runs.data ?? []).filter((r) => r.status.startsWith('Completed') && r.environment_id === link.environmentId);
   return (
     <div className="space-y-2 rounded-md border border-slate-200 p-2">
-      <input aria-label={`Ticket key for ${link.name}`} className={INPUT} placeholder="PROJ-123" value={ticket} onChange={(e) => setTicket(e.target.value.toUpperCase())} />
+      <input
+        aria-label={`Ticket key for ${link.name} (optional)`}
+        className={INPUT}
+        placeholder="PROJ-123 (optional)"
+        value={ticket}
+        onChange={(e) => setTicket(e.target.value.toUpperCase())}
+      />
       <select aria-label={`Run for ${link.name}`} className={SELECT} value={runId} onChange={(e) => setRunId(e.target.value)}>
         <option value="">Extract again now (read-only)</option>
         {own.map((r) => (
@@ -939,13 +975,14 @@ function RunNow({ link }: { link: LinkView }) {
         ))}
       </select>
       <div className="flex gap-2">
-        <Button disabled={!ticket.trim() || run.isPending} onClick={() => run.mutate()}>
+        <Button disabled={run.isPending} onClick={() => run.mutate()}>
           Start
         </Button>
         <Button variant="ghost" onClick={() => setOpen(false)}>
           Cancel
         </Button>
       </div>
+      <WarningBanner message={link.orgWarning} />
       <ErrorBanner error={run.error as Error | null} />
     </div>
   );
@@ -990,6 +1027,7 @@ function LinksList({ links }: { links: LinkView[] }) {
             <span className="block text-xs text-slate-500">
               {l.environmentLabel} · {l.scopeSummary}
             </span>
+            {l.orgWarning ? <span className="mt-1 block text-xs text-amber-800">{l.orgWarning}</span> : null}
           </span>,
           <span>
             Moved to "{l.triggerStatus}"
@@ -1037,7 +1075,7 @@ function SyncHistory() {
         headers={['Ticket', 'Link', 'Triggered', 'Status', 'Result', 'Open']}
         rows={rows.map((s) => [
           <span>
-            <span className="font-medium">{s.ticket_key}</span>
+            <span className="font-medium">{s.ticket_key || 'No ticket'}</span>
             {s.ticket_summary ? <span className="block text-xs text-slate-500">{s.ticket_summary}</span> : null}
           </span>,
           s.link_name ?? '—',
@@ -1055,6 +1093,7 @@ function SyncHistory() {
               {s.output.changed} changed · {s.output.added} added · {s.output.unchecked} not checked
               <span className="block text-slate-500">Tabs: {s.output.tabs.join(', ')}</span>
               {s.output.comment ? <span className="block text-slate-500">Jira comment: {s.output.comment}</span> : null}
+              {s.output.orgWarning ? <span className="mt-1 block text-amber-800">{s.output.orgWarning}</span> : null}
             </span>
           ) : (
             '—'
@@ -1102,7 +1141,7 @@ export default function MatrixSync() {
     <>
       <PageHeader
         title="Security Matrix Sync"
-        subtitle="Link a security matrix (Google Sheet, SharePoint/OneDrive Excel, or an uploaded Excel or CSV) to an org. When a Jira ticket moves to Ready for QA, the org is extracted read-only, compared with the matrix, and a new tab with the org's current access is added, labelled with the ticket. Existing tabs and Salesforce are never changed."
+        subtitle="Link a security matrix (Google Sheet, SharePoint/OneDrive Excel, or an uploaded Excel or CSV) to an org. When a Jira ticket moves to Ready for QA, the org is extracted read-only, compared with the matrix, and an exact copy of each checked tab is added with updated cells in sky blue, labelled with the ticket. Existing tabs and Salesforce are never changed."
       />
       <div className="space-y-6">
         <section className="space-y-3">

@@ -2,8 +2,8 @@ export type FillKind = 'changed' | 'added' | 'unchecked' | 'note';
 
 /** RGB hex (no #) for each highlight. */
 export const FILL_COLORS: Record<FillKind, string> = {
-  changed: 'FFEB9C',
-  added: 'C6EFCE',
+  changed: '87CEEB',
+  added: '87CEEB',
   unchecked: 'E7E6E6',
   note: 'DDEBF7',
 };

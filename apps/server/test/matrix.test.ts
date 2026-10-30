@@ -1,3 +1,4 @@
+import { sheetOrgMismatch } from '@spi/shared';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -18,6 +19,8 @@ import { SharePoint, mergeFills } from '../src/integrations/sharepoint.js';
 import { saveIntegration } from '../src/integrations/store.js';
 import { runExtraction } from '../src/jobs/extractionJob.js';
 import { pollJiraOnce } from '../src/matrix/poller.js';
+import { readSheetOrg } from '../src/matrix/sheetOrg.js';
+import { loadUpload, updateStem } from '../src/matrix/sources.js';
 import { RUN_POLL_MS } from '../src/matrix/syncJob.js';
 import { uniqueTabTitle } from '../src/matrix/types.js';
 import { detectFlagStyle, detectCrudStyle, formatCrud, formatFlag, parseCrud, parseFls } from '../src/matrix/values.js';
@@ -136,6 +139,17 @@ describe('security matrix sync', () => {
     expect(formatFlag(false, detectFlagStyle(['x', '']))).toBe('');
     expect(uniqueTabTitle('Updated SEC-1 2026-10-29', ['Updated SEC-1 2026-10-29'])).toBe('Updated SEC-1 2026-10-29 (2)');
     expect(uniqueTabTitle('A very long tab name that is well over the limit', []).length).toBeLessThanOrEqual(31);
+    expect(updateStem('SEC-1', '2026-10-30')).toBe('updated_SEC-1_2026-10-30');
+    expect(updateStem('', '2026-10-30')).toBe('updated_2026-10-30');
+    expect(updateStem(null, '2026-10-30')).toBe('updated_2026-10-30');
+    expect(readSheetOrg([{ grid: [['Org ID', '00D000000000001AAA'], ['Org', 'SPI Fixture Org (Sandbox)']] }])).toEqual({
+      orgIds: ['00D000000000001AAA'],
+      orgNames: ['SPI Fixture Org'],
+    });
+    expect(
+      sheetOrgMismatch({ orgIds: ['00D000000000999AAA'], orgNames: ['Other Org'] }, { verified_org_id: '00D000000000001AAA', org_name: 'SPI Fixture Org', label: 'Sandbox' }),
+    ).toMatch(/Results may be affected because the org and the sheet are different/);
+    expect(sheetOrgMismatch({ orgIds: ['00D000000000001AAA'], orgNames: [] }, { verified_org_id: '00D000000000001AAA', org_name: 'SPI Fixture Org' })).toBeNull();
   });
 
   it('stores integration secrets encrypted and never returns them', async () => {
@@ -247,18 +261,28 @@ describe('security matrix sync', () => {
     ]);
 
     const updated = out.getWorksheet(`Updated SEC-1 ${date}`)!;
-    expect(updated.getCell('A1').text).toContain('for Jira SEC-1');
-    expect(updated.getCell('A1').text).toContain('requested manually');
+    expect(updated.getCell('A1').text).toBe('Object');
     expect(updated.getColumn(1).width).toBe(30);
-    expect(updated.getRow(4).values).toEqual([undefined, 'Object', 'Sales_Base', 'Sales_Manager_Plus']);
-    expect(updated.getCell('B5').text).toBe('CRE');
-    expect(updated.getCell('C5').text).toBe('CRED VA');
-    expect((updated.getCell('C5').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFFFEB9C');
-    expect(updated.getCell('B6').text).toBe('');
-    expect((updated.getCell('B6').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFFFEB9C');
-    expect(updated.getCell('A7').text).toBe('Opportunity');
-    expect(updated.getCell('B7').text).toMatch(/R/);
-    expect((updated.getCell('A7').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFC6EFCE');
+    expect(updated.getRow(1).values).toEqual([undefined, 'Object', 'Sales_Base', 'Sales_Manager_Plus']);
+    expect(updated.getCell('B2').text).toBe('CRE');
+    expect(updated.getCell('C2').text).toBe('CRED VA');
+    expect((updated.getCell('C2').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+    expect(updated.getCell('B3').text).toBe('');
+    expect((updated.getCell('B3').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+    expect(updated.getCell('A4').text).toBe('Opportunity');
+    expect(updated.getCell('B4').text).toMatch(/R/);
+    expect((updated.getCell('A4').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+    expect(out.getWorksheet('Change log SEC-1')!.getCell('A1').text).toContain('for Jira SEC-1');
+
+    const stored = loadUpload(preview.sourceRef);
+    expect(stored.filename).toBe('Sales matrix.xlsx');
+    const storedWb = new ExcelJS.Workbook();
+    await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
+    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix', `Updated SEC-1 ${date}`, 'Change log SEC-1']);
+    expect([2, 3].map((r) => [1, 2, 3].map((c) => storedWb.getWorksheet('Object Matrix')!.getCell(r, c).text))).toEqual([
+      ['Account', 'CRE', 'CRED'],
+      ['Contact', 'R', ''],
+    ]);
 
     const log = out.getWorksheet('Change log SEC-1')!;
     expect(log.getRow(3).values).toEqual([undefined, 'Tab', 'Row', 'Subject', 'Item', 'Column', 'Before', 'After', 'Result', 'Note']);
@@ -318,13 +342,97 @@ describe('security matrix sync', () => {
     const out = new ExcelJS.Workbook();
     await out.xlsx.load((await get(`/api/matrix/syncs/${id}/download`)).rawPayload as unknown as ArrayBuffer);
     expect(out.worksheets.map((w) => w.name)).toEqual(['roles', expect.stringMatching(/^Updated SEC-9 /), 'Change log SEC-9']);
+    const stored = loadUpload(pre.sourceRef);
+    expect(stored.filename).toBe('roles.xlsx');
+    const storedWb = new ExcelJS.Workbook();
+    await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
+    expect(storedWb.worksheets.map((w) => w.name)).toEqual(out.worksheets.map((w) => w.name));
     const updated = out.worksheets[1];
     // Row 3 of the CSV (sales.mgr) lists a role the user does not have, with no flag column to flip: the row is marked.
-    expect((updated.getCell('A6').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FFFFEB9C');
-    expect([updated.getCell('A7').text, updated.getCell('B7').text]).toEqual(['sales.mgr@example.test', 'Sales Manager']);
+    expect((updated.getCell('A3').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+    expect([updated.getCell('A4').text, updated.getCell('B4').text]).toEqual(['sales.mgr@example.test', 'Sales Manager']);
 
     expect((await post(`/api/matrix/links/${link.id}/run`, { ticketKey: 'not a key' })).statusCode).toBe(400);
     expect((await post(`/api/matrix/links/${link.id}/run`, { ticketKey: 'SEC-10', runId: 'run_missing' })).statusCode).toBe(400);
+  }, 60_000);
+
+  it('names the download copy without a ticket on a manual run and still overwrites the upload', async () => {
+    const csvText = ['Username,Role', 'sales.rep@example.test,Sales Representative'].join('\r\n');
+    const pre = (await uploadMatrix(Buffer.from(csvText), 'roles-manual.csv')).json();
+    const link = (
+      await post('/api/matrix/links', {
+        name: 'Roles manual',
+        sourceKind: pre.sourceKind,
+        sourceRef: pre.sourceRef,
+        environmentId: envId,
+        sheets: [{ layout: 'long', sheetName: pre.sheets[0].name, include: true, accessType: 'user_role', subjectType: 'user', mapping: pre.sheets[0].detected.mapping }],
+      })
+    ).json();
+
+    const started = await post(`/api/matrix/links/${link.id}/run`, { runId });
+    expect(started.statusCode).toBe(200);
+    const sync = await waitForSync(started.json().id);
+    expect(sync.error ?? null).toBeNull();
+    expect(sync).toMatchObject({ status: 'Completed', ticket_key: '', trigger: 'manual', run_id: runId });
+    expect(sync.output.filename).toMatch(/updated_\d{4}-\d{2}-\d{2}\.xlsx$/);
+    expect(sync.output.filename).not.toMatch(/updated_[A-Z0-9_]+-\d+_/);
+
+    const date = sync.transitioned_at.slice(0, 10);
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load((await get(`/api/matrix/syncs/${sync.id}/download`)).rawPayload as unknown as ArrayBuffer);
+    expect(out.worksheets.map((w) => w.name)).toEqual(['roles-manual', `Updated ${date}`, `Change log ${date}`]);
+    expect(out.getWorksheet('roles-manual')).toBeTruthy();
+    expect(out.getWorksheet(`Updated ${date}`)!.getCell('A1').text).toBe('Username');
+    expect(out.getWorksheet(`Change log ${date}`)!.getCell('A1').text).toContain('requested manually');
+    expect(out.getWorksheet(`Change log ${date}`)!.getCell('A1').text).not.toContain('Jira');
+
+    const stored = loadUpload(pre.sourceRef);
+    expect(stored.filename).toBe('roles-manual.xlsx');
+    const storedWb = new ExcelJS.Workbook();
+    await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
+    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['roles-manual', `Updated ${date}`, `Change log ${date}`]);
+
+    const withTicket = await post(`/api/matrix/links/${link.id}/run`, { ticketKey: 'SEC-1', runId });
+    expect(withTicket.statusCode).toBe(200);
+    const ticketed = await waitForSync(withTicket.json().id);
+    expect(ticketed.error ?? null).toBeNull();
+    expect(ticketed.output.filename).toMatch(/updated_SEC-1_\d{4}-\d{2}-\d{2}\.xlsx$/);
+  }, 60_000);
+
+  it('warns when the sheet is for a different org than the connected one, and still saves the link', async () => {
+    const env = getDb().prepare('SELECT verified_org_id, org_name FROM environments WHERE id = ?').get(envId) as { verified_org_id: string | null; org_name: string | null };
+    expect(env.verified_org_id).toBe('00D000000000001AAA');
+
+    async function makeLink(orgId: string, orgName: string, filename: string) {
+      const wb = new ExcelJS.Workbook();
+      const about = wb.addWorksheet('About');
+      about.addRow(['Org ID', orgId]);
+      about.addRow(['Org', orgName]);
+      const matrix = wb.addWorksheet('Object Matrix');
+      matrix.addRow(['Object', 'Sales_Base']);
+      matrix.addRow(['Account', 'CRE']);
+      const pre = (await uploadMatrix(Buffer.from(await wb.xlsx.writeBuffer()), filename)).json();
+      const created = await post('/api/matrix/links', {
+        name: filename.replace(/\.xlsx$/i, ''),
+        sourceKind: pre.sourceKind,
+        sourceRef: pre.sourceRef,
+        environmentId: envId,
+        sheets: [
+          { layout: 'long', sheetName: 'About', include: false, accessType: 'object_permissions', subjectType: 'profile', mapping: {} },
+          { layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base'] },
+        ],
+      });
+      return { pre, created };
+    }
+
+    const other = await makeLink('00D000000000999AAA', 'Other Company UAT', 'other-org.xlsx');
+    expect(other.pre.sheetOrg).toMatchObject({ orgIds: ['00D000000000999AAA'], orgNames: ['Other Company UAT'] });
+    expect(other.created.statusCode).toBe(200);
+    expect(other.created.json().orgWarning).toMatch(/Results may be affected because the org and the sheet are different/);
+
+    const same = await makeLink('00D000000000001AAA', 'SPI Fixture Org', 'same-org.xlsx');
+    expect(same.created.statusCode).toBe(200);
+    expect(same.created.json().orgWarning).toBeNull();
   }, 60_000);
 
   it('adds Google Sheets tabs as plain text and SharePoint tabs with formulas neutralized', async () => {

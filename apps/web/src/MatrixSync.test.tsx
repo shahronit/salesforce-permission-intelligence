@@ -157,4 +157,39 @@ describe('Security Matrix Sync', () => {
       sheets: [{ layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base'] }],
     });
   });
+
+  it('warns when the chosen org does not match the sheet and still allows saving', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/integrations') return json(INTEGRATIONS);
+        if (url.startsWith('/api/integrations/google/gcloud')) return json(GCLOUD);
+        if (url === '/api/matrix/links') return json(init?.method === 'POST' ? { id: 'mxl_1' } : []);
+        if (url.startsWith('/api/matrix/syncs')) return json([]);
+        if (url === '/api/environments') return json([{ id: 'env_1', alias: 'uat', label: 'Sandbox', org_name: 'Acme UAT', verified_org_id: '00D000000000001AAA' }]);
+        if (url === '/api/runs') return json([]);
+        if (url === '/api/matrix/preview/upload') {
+          return json({ ...PREVIEW, sheetOrg: { orgIds: ['00D000000000999AAA'], orgNames: ['Other Company UAT'] } });
+        }
+        return json({});
+      }),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/matrix']}>
+          <MatrixSync />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'Sales matrix.xlsx')] } });
+    await screen.findByText('Detected: Object permissions matrix');
+    fireEvent.change(screen.getByLabelText('Matrix subject type for Object Matrix'), { target: { value: 'permission_set' } });
+    fireEvent.click(screen.getByLabelText('Subject column Sales_Base'));
+    await waitFor(() => expect(screen.getByLabelText('Org connection').querySelectorAll('option')).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText('Org connection'), { target: { value: 'env_1' } });
+    expect(await screen.findByText(/Results may be affected because the org and the sheet are different/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

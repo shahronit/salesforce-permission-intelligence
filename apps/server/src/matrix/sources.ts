@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { MatrixSourceKind } from '@spi/shared';
+import { JIRA_KEY, type MatrixSourceKind } from '@spi/shared';
 import { config } from '../config.js';
 import { newId } from '../db/client.js';
 import { GoogleSheets, spreadsheetIdFromUrl } from '../integrations/google.js';
@@ -14,10 +14,18 @@ import { workbookWithTabs } from './xlsxWriter.js';
 
 export type SourceRead = { title: string; tabs: RawTab[] };
 
+export type WriteContext = { syncId: string; stem: string };
+
 export interface MatrixSource {
   read(): Promise<SourceRead>;
-  /** Adds the tabs. Never edits or removes existing tabs. */
-  write(writes: TabWrite[], ctx: { syncId: string; stem: string }): Promise<WriteResult>;
+  /** Adds new tabs. Never edits or removes existing tabs. Uploads are overwritten with the combined workbook. */
+  write(writes: TabWrite[], ctx: WriteContext): Promise<WriteResult>;
+}
+
+/** `updated_TICKET_YYYY-MM-DD` when a Jira key is present, otherwise `updated_YYYY-MM-DD`. */
+export function updateStem(ticketKey: string | null | undefined, date: string) {
+  const ticket = (ticketKey ?? '').trim();
+  return ticket && JIRA_KEY.test(ticket) ? `updated_${ticket}_${date}` : `updated_${date}`;
 }
 
 export function matrixDir(...parts: string[]) {
@@ -43,6 +51,22 @@ export function loadUpload(id: string): { buf: Buffer; filename: string } {
   if (!fs.existsSync(metaFile)) throw new IntegrationError('The uploaded file is no longer available. Upload it again.', 410);
   const { filename } = JSON.parse(fs.readFileSync(metaFile, 'utf8')) as { filename: string };
   return { buf: fs.readFileSync(path.join(dir, `source${path.extname(filename).toLowerCase()}`)), filename };
+}
+
+/** Replaces the stored upload. CSV sources are promoted to .xlsx so extra tabs can be kept. */
+function replaceStoredUpload(id: string, buf: Buffer, displayName: string) {
+  const dir = matrixDir('uploads', id);
+  const metaFile = path.join(dir, 'meta.json');
+  const previous = (JSON.parse(fs.readFileSync(metaFile, 'utf8')) as { filename: string }).filename;
+  const oldExt = path.extname(previous).toLowerCase() || '.xlsx';
+  const newExt = path.extname(displayName).toLowerCase() || '.xlsx';
+  const dest = path.join(dir, `source${newExt}`);
+  fs.writeFileSync(dest, buf);
+  if (oldExt !== newExt) {
+    const old = path.join(dir, `source${oldExt}`);
+    if (fs.existsSync(old)) fs.unlinkSync(old);
+  }
+  fs.writeFileSync(metaFile, JSON.stringify({ filename: displayName }));
 }
 
 export function sourceKindForUrl(url: string): MatrixSourceKind {
@@ -118,6 +142,8 @@ export function sourceFor(kind: MatrixSourceKind, ref: string): MatrixSource {
         csvTab: isCsv ? (await readRawTabs(buf, filename))[0] : undefined,
         writes,
       });
+      const storedName = isCsv ? `${path.basename(filename, ext)}.xlsx` : filename;
+      replaceStoredUpload(ref, out, storedName);
       const name = `${safeFilename(path.basename(filename, ext))}_${ctx.stem}.xlsx`;
       return { tabs: writes.map((w) => w.title), url: null, file: saveOutput(ctx.syncId, name, out), filename: name };
     },

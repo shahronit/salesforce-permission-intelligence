@@ -10,7 +10,8 @@ function plainValue(v: ExcelJS.CellValue): ExcelJS.CellValue {
 
 /**
  * Adds the update tabs to a workbook: the stored .xlsx (other tabs untouched) or, for a CSV source, a new
- * workbook holding the CSV as its first tab. Copied cells keep the source tab's formatting and column widths.
+ * workbook holding the CSV as its first tab. Copied tabs keep the source tab's formatting, column widths,
+ * and original cell values; only changed and added cells are overwritten (sky blue).
  */
 export async function workbookWithTabs(opts: { original: Buffer | null; csvTab?: RawTab; writes: TabWrite[] }): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();

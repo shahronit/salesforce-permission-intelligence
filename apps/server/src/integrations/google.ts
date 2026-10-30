@@ -192,7 +192,8 @@ export class GoogleSheets {
 
   /**
    * A copy of a tab that keeps its formatting, merged cells, column widths and formulas: the source tab is
-   * duplicated, note rows are inserted on top, and only the note, changed, and added cells are written.
+   * duplicated, and only the changed and added cells are written (sky blue). Extra note rows are inserted
+   * only when rowOffset is greater than 0.
    */
   private async addCopiedTab(spreadsheetId: string, sourceSheetId: number, w: TabWrite) {
     const dup = await this.call<{ replies: Array<{ duplicateSheet: { properties: { sheetId: number } } }> }>(`${SHEETS}/${spreadsheetId}:batchUpdate`, {
@@ -203,12 +204,16 @@ export class GoogleSheets {
     const firstAppended = w.rowOffset + w.sourceRowCount;
     const appendedRows = Math.max(0, w.grid.length - firstAppended);
     const width = Math.max(1, ...w.grid.map((r) => r.length));
-    await this.batch(spreadsheetId, [
-      { insertDimension: { range: { sheetId, dimension: 'ROWS', startIndex: 0, endIndex: w.rowOffset }, inheritFromBefore: false } },
-      { unmergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: w.rowOffset } } },
-      { repeatCell: { range: { sheetId, startRowIndex: 0, endRowIndex: w.rowOffset }, cell: { userEnteredFormat: {} }, fields: 'userEnteredFormat' } },
-      ...(appendedRows ? [{ appendDimension: { sheetId, dimension: 'ROWS', length: appendedRows + 5 } }] : []),
-    ]);
+    const setup: unknown[] = [];
+    if (w.rowOffset > 0) {
+      setup.push(
+        { insertDimension: { range: { sheetId, dimension: 'ROWS', startIndex: 0, endIndex: w.rowOffset }, inheritFromBefore: false } },
+        { unmergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: w.rowOffset } } },
+        { repeatCell: { range: { sheetId, startRowIndex: 0, endRowIndex: w.rowOffset }, cell: { userEnteredFormat: {} }, fields: 'userEnteredFormat' } },
+      );
+    }
+    if (appendedRows) setup.push({ appendDimension: { sheetId, dimension: 'ROWS', length: appendedRows + 5 } });
+    if (setup.length) await this.batch(spreadsheetId, setup);
 
     const data: Array<{ range: string; majorDimension: 'ROWS'; values: string[][] }> = [];
     const at = (r: number, c: number) => `${quoteTab(w.title)}!${colLetter(c)}${r + 1}`;
@@ -233,7 +238,9 @@ export class GoogleSheets {
       });
     }
     await this.batch(spreadsheetId, [
-      { repeatCell: { range: { sheetId, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true } } }, fields: 'userEnteredFormat.textFormat.bold' } },
+      ...(w.rowOffset > 0
+        ? [{ repeatCell: { range: { sheetId, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true } } }, fields: 'userEnteredFormat.textFormat.bold' } }]
+        : []),
       ...w.fills.map((f) => ({
         repeatCell: {
           range: { sheetId, startRowIndex: f.r, endRowIndex: f.r + 1, startColumnIndex: f.c, endColumnIndex: f.c + 1 },

@@ -5,6 +5,7 @@ import {
   accessTypeDef,
   mappingProblems,
   runConfigSchema,
+  sheetOrgMismatch,
   type BlockSheetConfig,
   type MatrixSheetConfig,
   type MatrixSourceKind,
@@ -19,7 +20,8 @@ import { runValidationCheck, summarize, validationDir } from '../validation/chec
 import { sheetFromGrid, type ParsedSheet } from '../validation/parseUpload.js';
 import { AccessModel } from './accessModel.js';
 import { blockProblems, compareBlocks, type BlockOutcome, type BlockResultRow } from './blockLayout.js';
-import { sourceFor } from './sources.js';
+import { sourceFor, updateStem } from './sources.js';
+import { readSheetOrg } from './sheetOrg.js';
 import type { RawTab } from './types.js';
 import { buildUpdate, type ResultRow } from './writeback.js';
 import { pivotWide, wideProblems } from './wideLayout.js';
@@ -117,12 +119,12 @@ async function startRun(link: LinkRow, sync: SyncRow) {
     ...stored.config,
     environmentIds: [link.environment_id],
     compareEnvironments: false,
-    name: `${sync.ticket_key} security matrix`.slice(0, 120),
+    name: (sync.ticket_key.trim() ? `${sync.ticket_key} security matrix` : 'security matrix').slice(0, 120),
   });
   const deadline = Date.now() + 3 * 3600_000;
   for (;;) {
     try {
-      return createRun(link.environment_id, cfg, `jira:${sync.ticket_key}`);
+      return createRun(link.environment_id, cfg, sync.ticket_key.trim() ? `jira:${sync.ticket_key}` : 'manual');
     } catch (err) {
       if ((err as { statusCode?: number }).statusCode !== 409 || Date.now() > deadline) throw err;
       setStatus(sync.id, 'Extracting', 'Waiting for another extraction of this org to finish');
@@ -288,11 +290,16 @@ export async function runSync(syncId: string) {
       existingTitles: read.tabs.map((t) => t.name),
       blocks,
     });
-    const stem = `updated_${sync.ticket_key}_${sync.transitioned_at.slice(0, 10)}`;
+    const stem = updateStem(sync.ticket_key, sync.transitioned_at.slice(0, 10));
     const written = await source.write(plan.writes, { syncId, stem });
-    const output = { ...written, changed: plan.changed, added: plan.added, unchecked: plan.unchecked, comment: null as string | null };
+    const orgWarning = sheetOrgMismatch(readSheetOrg(read.tabs), {
+      verified_org_id: run.org_id,
+      org_name: run.org_name,
+      label: run.environment_label,
+    });
+    const output = { ...written, changed: plan.changed, added: plan.added, unchecked: plan.unchecked, comment: null as string | null, orgWarning };
 
-    if (link.comment_on_ticket) {
+    if (link.comment_on_ticket && sync.ticket_key.trim()) {
       try {
         const where = written.url ? written.url : 'a copy you can download from the Permission Intelligence app';
         await jiraClient(getIntegration('jira')).addComment(

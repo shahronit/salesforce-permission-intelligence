@@ -34,8 +34,8 @@ export type SyncMeta = {
 
 export type UpdatePlan = { writes: TabWrite[]; changed: number; added: number; unchecked: number };
 
-/** Rows above the copied table: the note, the legend, and a blank row. */
-export const ROW_OFFSET = 3;
+/** The updated tab is an exact copy of the original, so changed cells keep their original row numbers. */
+export const ROW_OFFSET = 0;
 const LOG_HEADERS = ['Tab', 'Row', 'Subject', 'Item', 'Column', 'Before', 'After', 'Result', 'Note'];
 const CHANGE_RESULTS = new Set(['Mismatch', 'Missing in org']);
 const UNCHECKED_RESULTS = new Set(['Needs review', 'Not in this run', 'Subject not found']);
@@ -43,22 +43,19 @@ const lower = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
 
 export function noteLine(m: SyncMeta) {
   const when = new Date(m.transitionedAt).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
-  const ticket = `Jira ${m.ticketKey}${m.ticketSummary ? ` '${m.ticketSummary}'` : ''}`;
+  const ticket = m.ticketKey.trim()
+    ? ` for Jira ${m.ticketKey}${m.ticketSummary ? ` '${m.ticketSummary}'` : ''}`
+    : '';
   const how = m.trigger === 'jira' ? `moved to ${m.triggerStatus} by ${m.movedBy ?? 'unknown'} on ${when}` : `requested manually on ${when}`;
   const org = `${m.orgName ?? 'unknown org'} (${m.environmentLabel ?? 'Unknown'}, org ID ${m.orgId ?? 'unknown'})`;
-  return `Security matrix updated from org ${org} for ${ticket}, ${how}. Run ${m.runName ?? m.runId}.`;
+  return `Security matrix updated from org ${org}${ticket}, ${how}. Run ${m.runName ?? m.runId}.`;
 }
 
 const LEGEND =
-  'Yellow: changed to match the org. Green: added from the org. Grey: not checked (see the Change log tab). Read-only audit: nothing was changed in Salesforce.';
+  'Sky blue: value updated to match the org (changed or added). Unchecked rows are listed here and left as they were on the copy. Read-only audit: nothing was changed in Salesforce.';
 
 function parse(row: ResultRow): ActualData {
   return row.actual_json ? (JSON.parse(row.actual_json) as ActualData) : {};
-}
-
-function headerRowNumber(grid: string[][]) {
-  const i = grid.findIndex((r) => r?.some((c) => (c ?? '').trim()));
-  return i < 0 ? 1 : i + 1;
 }
 
 function columnValues(sheet: ParsedSheet, idx: number) {
@@ -256,8 +253,9 @@ function applyBlocks(b: Builder, outcome: BlockOutcome) {
 }
 
 /**
- * Builds the new tabs: each checked tab copied below a note naming the Jira ticket, with cells changed to the
- * org's values, rows the org adds appended, and unchecked rows greyed. Plus one change log tab.
+ * Builds the new tabs: each checked tab as an exact copy of the original (same rows and formatting), with
+ * cells that differ from the org updated and highlighted in sky blue, and extra org rows appended. Plus one
+ * change log tab. Unchecked cells are left as they were on the copy.
  */
 export function buildUpdate(input: {
   tabs: Array<{ raw: RawTab; parsed: ParsedSheet; cfg: MatrixSheetConfig }>;
@@ -275,25 +273,38 @@ export function buildUpdate(input: {
   const totals = { changed: 0, added: 0, unchecked: 0 };
 
   for (const { raw, parsed, cfg } of input.tabs) {
-    const title = uniqueTabTitle(`Updated ${input.meta.ticketKey} ${date}`, titles);
+    const title = uniqueTabTitle(
+      input.meta.ticketKey.trim() ? `Updated ${input.meta.ticketKey} ${date}` : `Updated ${date}`,
+      titles,
+    );
     titles.push(title);
     const width = Math.max(parsed.headers.length, ...raw.grid.map((r) => r?.length ?? 0), 1);
-    const grid: string[][] = [[note], [`${LEGEND} Source tab: ${raw.name}.`], [], ...raw.grid.map((r) => Array.from({ length: width }, (_, i) => r?.[i] ?? ''))];
-    const b: Builder = { grid, fills: [{ r: 0, c: 0, kind: 'note' }], width, log, tab: raw.name, counts: { changed: 0, added: 0, unchecked: 0 } };
+    const grid = raw.grid.map((r) => Array.from({ length: width }, (_, i) => r?.[i] ?? ''));
+    const b: Builder = { grid, fills: [], width, log, tab: raw.name, counts: { changed: 0, added: 0, unchecked: 0 } };
     const rows = input.rows.filter((r) => r.source_sheet === parsed.name);
     if (cfg.layout === 'blocks') {
       const outcome = input.blocks?.get(raw.name);
       if (outcome) applyBlocks(b, outcome);
     } else if (cfg.layout === 'wide') applyWide(b, parsed, cfg, rows);
     else applyLong(b, parsed, cfg, rows);
-    const headerRow = ROW_OFFSET + headerRowNumber(raw.grid) - 1;
-    writes.push({ title, sourceTab: raw.name, rowOffset: ROW_OFFSET, sourceRowCount: raw.grid.length, grid: b.grid, fills: b.fills, boldRows: [0, headerRow] });
+    writes.push({
+      title,
+      sourceTab: raw.name,
+      rowOffset: ROW_OFFSET,
+      sourceRowCount: raw.grid.length,
+      grid: b.grid,
+      fills: b.fills.filter((f) => f.kind === 'changed' || f.kind === 'added'),
+      boldRows: [],
+    });
     totals.changed += b.counts.changed;
     totals.added += b.counts.added;
     totals.unchecked += b.counts.unchecked;
   }
 
-  const logTitle = uniqueTabTitle(`Change log ${input.meta.ticketKey}`, titles);
+  const logTitle = uniqueTabTitle(
+    input.meta.ticketKey.trim() ? `Change log ${input.meta.ticketKey}` : `Change log ${date}`,
+    titles,
+  );
   const summary = `${totals.changed} cell(s) changed, ${totals.added} added from the org, ${totals.unchecked} not checked.`;
   const logGrid = [[note], [summary], LOG_HEADERS, ...(log.length ? log : [['', '', '', '', '', '', '', 'Match', 'The org matches the sheet. Nothing changed.']])];
   writes.push({ title: logTitle, sourceTab: null, rowOffset: 0, sourceRowCount: 0, grid: logGrid, fills: [{ r: 0, c: 0, kind: 'note' }], boldRows: [0, 2] });

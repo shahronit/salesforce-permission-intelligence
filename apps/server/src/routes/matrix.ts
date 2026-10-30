@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { matrixLinkSchema, matrixRunSchema, runConfigSchema, type MatrixLinkInput, type MatrixSourceKind } from '@spi/shared';
+import { matrixLinkSchema, matrixRunSchema, runConfigSchema, sheetOrgMismatch, type MatrixLinkInput, type MatrixSourceKind, type SheetOrgHint } from '@spi/shared';
 import { audit } from '../auth.js';
 import { getDb, newId, nowIso } from '../db/client.js';
 import { JiraClient } from '../integrations/jira.js';
 import { getIntegration } from '../integrations/store.js';
 import { pollJiraOnce } from '../matrix/poller.js';
+import { readSheetOrg } from '../matrix/sheetOrg.js';
 import { loadUpload, matrixDir, saveUpload, sourceFor, sourceKindForUrl, type SourceRead } from '../matrix/sources.js';
 import { createSync, enqueueSync, prepareSheets, type LinkRow } from '../matrix/syncJob.js';
 import { detectWide } from '../matrix/wideLayout.js';
@@ -66,8 +67,22 @@ function uploadName(ref: string) {
   }
 }
 
-function linkView(l: LinkRow & { created_at: string; updated_at: string; last_synced_at: string | null; env_alias?: string | null; env_label?: string | null }) {
-  const stored = JSON.parse(l.run_config_json) as { scopeFromRunId: string | null; config: { scope?: { users?: unknown[]; app?: { label?: string } | null } | null; categories?: string[] } };
+function linkView(
+  l: LinkRow & {
+    created_at: string;
+    updated_at: string;
+    last_synced_at: string | null;
+    env_alias?: string | null;
+    env_label?: string | null;
+    env_org_id?: string | null;
+    env_org_name?: string | null;
+  },
+) {
+  const stored = JSON.parse(l.run_config_json) as {
+    scopeFromRunId: string | null;
+    config: { scope?: { users?: unknown[]; app?: { label?: string } | null } | null; categories?: string[] };
+    sheetOrg?: SheetOrgHint;
+  };
   const scope = stored.config.scope;
   return {
     id: l.id,
@@ -91,10 +106,16 @@ function linkView(l: LinkRow & { created_at: string; updated_at: string; last_sy
     enabled: Boolean(l.enabled),
     createdAt: l.created_at,
     lastSyncedAt: l.last_synced_at,
+    orgWarning: sheetOrgMismatch(stored.sheetOrg, {
+      verified_org_id: l.env_org_id,
+      org_name: l.env_org_name,
+      alias: l.env_alias,
+      label: l.env_label,
+    }),
   };
 }
 
-const LINK_SELECT = `SELECT l.*, e.alias AS env_alias, e.label AS env_label FROM matrix_links l LEFT JOIN environments e ON e.id = l.environment_id`;
+const LINK_SELECT = `SELECT l.*, e.alias AS env_alias, e.label AS env_label, e.verified_org_id AS env_org_id, e.org_name AS env_org_name FROM matrix_links l LEFT JOIN environments e ON e.id = l.environment_id`;
 
 function getLink(id: string) {
   return getDb().prepare(`${LINK_SELECT} WHERE l.id = ?`).get(id) as Parameters<typeof linkView>[0] | undefined;
@@ -129,7 +150,8 @@ async function validateLink(body: MatrixLinkInput) {
   const { problems, longCfgs, blockCfgs } = prepareSheets(parsedTabs(read), body.sheets, read.tabs);
   if (problems.length) throw Object.assign(new Error(problems.join('. ')), { statusCode: 400 });
   if (!longCfgs.length && !blockCfgs.length) throw Object.assign(new Error('Include at least one tab.'), { statusCode: 400 });
-  return { runConfig: JSON.stringify({ scopeFromRunId: body.scopeFromRunId ?? null, config }), title: body.sourceTitle || read.title };
+  const sheetOrg = readSheetOrg(read.tabs);
+  return { runConfig: JSON.stringify({ scopeFromRunId: body.scopeFromRunId ?? null, config, sheetOrg }), title: body.sourceTitle || read.title };
 }
 
 function zodError(issues: Array<{ path: (string | number)[]; message: string }>) {
@@ -156,7 +178,7 @@ export function registerMatrixRoutes(app: FastifyInstance) {
         const kind: MatrixSourceKind = /\.(csv|txt)$/i.test(filename) ? 'upload_csv' : 'upload_xlsx';
         const read = await sourceFor(kind, id).read();
         audit('matrix.preview', id, filename);
-        return { sourceKind: kind, sourceRef: id, title: filename, sheets: sheetMeta(read) };
+        return { sourceKind: kind, sourceRef: id, title: filename, sheets: sheetMeta(read), sheetOrg: readSheetOrg(read.tabs) };
       } catch (err) {
         return sendError(reply, err, 400);
       }
@@ -170,7 +192,7 @@ export function registerMatrixRoutes(app: FastifyInstance) {
       const kind = sourceKindForUrl(url);
       const read = await sourceFor(kind, url).read();
       audit('matrix.preview', kind, read.title);
-      return { sourceKind: kind, sourceRef: url, title: read.title, sheets: sheetMeta(read) };
+      return { sourceKind: kind, sourceRef: url, title: read.title, sheets: sheetMeta(read), sheetOrg: readSheetOrg(read.tabs) };
     } catch (err) {
       return sendError(reply, err, 502);
     }
@@ -303,10 +325,10 @@ export function registerMatrixRoutes(app: FastifyInstance) {
       if (run.environment_id !== link.environment_id) return reply.code(400).send({ error: "Choose a run of this link's org." });
     }
     const jira = getIntegration('jira');
-    const summary = jira ? await new JiraClient(jira).issueSummary(ticketKey) : null;
+    const summary = ticketKey && jira ? await new JiraClient(jira).issueSummary(ticketKey) : null;
     const syncId = createSync(link, { key: ticketKey, summary, movedBy: 'Manual run', transitionedAt: nowIso() }, 'manual', runId ?? null);
     if (!syncId) return reply.code(409).send({ error: 'A sync for this ticket was just started.' });
-    audit('matrix.run', syncId, `${ticketKey} for ${link.name}${runId ? ` using run ${runId}` : ''}`);
+    audit('matrix.run', syncId, `${ticketKey ? `${ticketKey} for ` : ''}${link.name}${runId ? ` using run ${runId}` : ''}`);
     void enqueueSync(syncId);
     return { id: syncId };
   });

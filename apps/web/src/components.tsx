@@ -91,6 +91,15 @@ export function ErrorBanner({ error }: { error?: Error | string | null }) {
   );
 }
 
+export function WarningBanner({ message }: { message?: string | null }) {
+  if (!message) return null;
+  return (
+    <div role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      {message}
+    </div>
+  );
+}
+
 export function Metric({ label, value }: { label: string; value: ReactNode }) {
   return (
     <Card>
