@@ -97,11 +97,10 @@ function setCookie(reply: FastifyReply, id: string) {
   });
 }
 
-export function hostedAuthBlockReason(host: string, hasPassword: boolean, bootstrap?: string) {
-  const local = host === '127.0.0.1' || host === 'localhost' || host === '::1';
-  if (local || hasPassword) return null;
-  if (bootstrap && bootstrap.length >= 8) return null;
-  return 'Set SPI_OPERATOR_PASSWORD (at least 8 characters) before listening on a public host.';
+export function hostedAuthBlockReason(_host: string, hasPassword: boolean, bootstrap?: string) {
+  if (hasPassword || !bootstrap) return null;
+  if (bootstrap.length >= 8) return null;
+  return 'SPI_OPERATOR_PASSWORD must be at least 8 characters.';
 }
 
 export async function prepareHostedAuth() {

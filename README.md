@@ -49,7 +49,7 @@ Every extracted row stores `source_channel` and `extraction_status`. Missing dat
 ## Security
 
 - Local development binds to `127.0.0.1`. On Render it listens on `0.0.0.0` and `PORT`.
-- A public host will not start until `SPI_OPERATOR_PASSWORD` is set or an operator password already exists in the database
+- On a public host, the first visit can create the operator password. Set `SPI_OPERATOR_PASSWORD` (at least 8 characters) to skip that screen and choose the password before anyone else can
 - Session cookie is `httpOnly` and `SameSite=strict`, and `Secure` when Render sets `RENDER=true`
 - Mutating API calls require an `X-SPI-CSRF` header
 - Tokens stay in the Salesforce CLI auth store and are never returned to the browser
@@ -82,7 +82,7 @@ SQLite and generated reports are written to `data/` (gitignored). Interrupted ru
 
 1. Push this repo to GitHub.
 2. In Render, choose **New** → **Blueprint** and select the repo.
-3. Before the first deploy finishes, set `SPI_OPERATOR_PASSWORD` on the service (at least 8 characters). The Blueprint leaves that value empty on purpose. The public site refuses to start without it, so the first visitor cannot create the operator password.
+3. Optionally set `SPI_OPERATOR_PASSWORD` (at least 8 characters) before the first visit. If it is empty, the site still starts and the first page asks you to create the operator password.
 4. Open the service URL, sign in with that password, then use **Connect with Salesforce**. Render has no desktop, so the page shows a device-login link and code. Complete that login in your own browser.
 5. Change `region` in `render.yaml` before the first deploy if Oregon is the wrong location. Region cannot be changed later.
 
