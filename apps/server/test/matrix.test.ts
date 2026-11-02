@@ -18,10 +18,14 @@ import { decrypt, encrypt } from '../src/integrations/secrets.js';
 import { SharePoint, mergeFills } from '../src/integrations/sharepoint.js';
 import { saveIntegration } from '../src/integrations/store.js';
 import { runExtraction } from '../src/jobs/extractionJob.js';
+import { AccessModel } from '../src/matrix/accessModel.js';
+import { compareBlocks } from '../src/matrix/blockLayout.js';
 import { pollJiraOnce } from '../src/matrix/poller.js';
 import { readSheetOrg } from '../src/matrix/sheetOrg.js';
 import { loadUpload, updateStem } from '../src/matrix/sources.js';
 import { RUN_POLL_MS } from '../src/matrix/syncJob.js';
+import { buildUpdate } from '../src/matrix/writeback.js';
+import { sheetFromGrid } from '../src/validation/parseUpload.js';
 import { uniqueTabTitle } from '../src/matrix/types.js';
 import { detectFlagStyle, detectCrudStyle, formatCrud, formatFlag, parseCrud, parseFls } from '../src/matrix/values.js';
 
@@ -504,4 +508,142 @@ describe('security matrix sync', () => {
       { r: 1, c1: 3, c2: 3, kind: 'changed' },
     ]);
   });
+
+  it('writes unmatched and missing cells back only for the persona that matches the run', () => {
+    const orig = getDb().prepare('SELECT name, config_json FROM runs WHERE id = ?').get(runId) as { name: string; config_json: string };
+    const user = getDb()
+      .prepare('SELECT id, name, username FROM sf_users WHERE run_id = ? AND title = ?')
+      .get(runId, 'Account Executive') as { id: string; name: string; username: string };
+    const cfg = JSON.parse(orig.config_json) as Record<string, unknown>;
+    cfg.scope = {
+      orgId: null,
+      userIds: [user.id],
+      users: [{ id: user.id, name: user.name, username: user.username }],
+      permissionSetIds: ['0PS000000000001AAA'],
+      permissionSetNames: ['Sales_Base'],
+      profileNames: [],
+    };
+    getDb().prepare('UPDATE runs SET name = ?, config_json = ? WHERE id = ?').run('User persona - Account Executive', JSON.stringify(cfg), runId);
+    try {
+      const grid = [
+        ['Persona', 'Account Executive', '', '', '', 'Sales Manager', '', '', ''],
+        ['Object', 'C', 'R', 'U', 'D', 'C', 'R', 'U', 'D'],
+        ['Account', 'N', 'N', 'N', 'N', 'Y', 'Y', 'Y', 'Y'],
+      ];
+      const raw = { name: 'Object Level Access', grid };
+      const blockCfg = {
+        layout: 'blocks' as const,
+        sheetName: 'Object Level Access',
+        include: true,
+        subjectType: 'persona' as const,
+        subjectRow: 1,
+        rowMap: {},
+        addMissingRows: true,
+      };
+      const out = compareBlocks(new AccessModel(runId), raw, blockCfg);
+      expect(out.results.some((r) => r.subject === 'Sales Manager')).toBe(false);
+      expect(out.edits.some((e) => e.kind === 'changed' && e.value === 'Y' && e.c >= 1 && e.c <= 4)).toBe(true);
+      expect(out.edits.some((e) => e.c >= 5)).toBe(false);
+      expect(out.appended.some((row) => row.cells[1] === 'Opportunity' || row.cells[0] === 'Opportunity' || row.cells.includes('Opportunity'))).toBe(true);
+
+      const parsed = sheetFromGrid(raw.name, raw.grid)!;
+      const plan = buildUpdate({
+        tabs: [{ raw, parsed, cfg: blockCfg }],
+        rows: [],
+        inPlace: true,
+        meta: {
+          ticketKey: 'SEC-P',
+          ticketSummary: null,
+          movedBy: null,
+          triggerStatus: 'Ready for QA',
+          trigger: 'manual',
+          transitionedAt: '2026-11-02T12:00:00Z',
+          orgName: 'SPI Fixture Org',
+          environmentLabel: 'Sandbox',
+          orgId: '00D000000000001AAA',
+          runName: 'User persona - Account Executive',
+          runId,
+        },
+        existingTitles: [raw.name],
+        blocks: new Map([[raw.name, out]]),
+      });
+      expect(plan.changed).toBeGreaterThan(0);
+      expect(plan.added).toBeGreaterThan(0);
+      const written = plan.writes.find((w) => w.sourceTab === raw.name)!;
+      expect(written.grid[2][5]).toBe('Y');
+      expect(written.grid[2][6]).toBe('Y');
+      expect(written.fills.some((f) => (f.kind === 'changed' || f.kind === 'added') && f.c >= 1 && f.c <= 4)).toBe(true);
+      expect(written.fills.some((f) => f.c >= 5 && f.kind === 'changed')).toBe(false);
+    } finally {
+      getDb().prepare('UPDATE runs SET name = ?, config_json = ? WHERE id = ?').run(orig.name, orig.config_json, runId);
+    }
+  });
+
+  it('updates a persona column in a wide matrix and leaves other persona columns unchanged', async () => {
+    const orig = getDb().prepare('SELECT name, config_json FROM runs WHERE id = ?').get(runId) as { name: string; config_json: string };
+    const user = getDb()
+      .prepare('SELECT id, name, username FROM sf_users WHERE run_id = ? AND title = ?')
+      .get(runId, 'Account Executive') as { id: string; name: string; username: string };
+    const cfg = JSON.parse(orig.config_json) as Record<string, unknown>;
+    cfg.scope = {
+      orgId: null,
+      userIds: [user.id],
+      users: [{ id: user.id, name: user.name, username: user.username }],
+      permissionSetIds: ['0PS000000000001AAA'],
+      permissionSetNames: ['Sales_Base'],
+      profileNames: [],
+    };
+    getDb().prepare('UPDATE runs SET name = ?, config_json = ? WHERE id = ?').run('User persona - Account Executive', JSON.stringify(cfg), runId);
+    try {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Personas');
+      ws.addRow(['Object', 'Account Executive', 'Sales Manager']);
+      ws.addRow(['Account', 'CRE', 'CRED']);
+      ws.addRow(['Contact', 'R', 'CRED']);
+      const pre = await uploadMatrix(Buffer.from(await wb.xlsx.writeBuffer()), 'persona-matrix.xlsx');
+      expect(pre.statusCode).toBe(200);
+      const preview = pre.json();
+      const created = await post('/api/matrix/links', {
+        name: 'Persona matrix',
+        sourceKind: preview.sourceKind,
+        sourceRef: preview.sourceRef,
+        environmentId: envId,
+        scopeFromRunId: runId,
+        sheets: [
+          {
+            layout: 'wide',
+            sheetName: 'Personas',
+            include: true,
+            accessType: 'object_permissions',
+            subjectType: 'persona',
+            itemColumn: 'Object',
+            subjectColumns: ['Account Executive', 'Sales Manager'],
+          },
+        ],
+      });
+      expect(created.statusCode).toBe(200);
+      const started = await post(`/api/matrix/links/${created.json().id}/run`, { ticketKey: 'SEC-19', runId });
+      expect(started.statusCode).toBe(200);
+      const sync = await waitForSync(started.json().id);
+      expect(sync.error ?? null).toBeNull();
+      expect(sync.status).toBe('Completed');
+      expect(sync.output.changed).toBeGreaterThan(0);
+      expect(sync.output.added).toBeGreaterThan(0);
+
+      const dl = await get(`/api/matrix/syncs/${sync.id}/download`);
+      const out = new ExcelJS.Workbook();
+      await out.xlsx.load(dl.rawPayload as unknown as ArrayBuffer);
+      const tab = out.getWorksheet('Personas')!;
+      expect(tab.getCell('C2').text).toBe('CRED');
+      expect((tab.getCell('C2').fill as ExcelJS.FillPattern | undefined)?.fgColor?.argb).not.toBe('FF87CEEB');
+      expect(tab.getCell('C3').text).toBe('CRED');
+      expect((tab.getCell('B3').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+      expect(tab.getCell('A4').text).toBe('Opportunity');
+      expect((tab.getCell('A4').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+      expect((tab.getCell('B4').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+      expect(tab.getCell('C4').text).toBe('');
+    } finally {
+      getDb().prepare('UPDATE runs SET name = ?, config_json = ? WHERE id = ?').run(orig.name, orig.config_json, runId);
+    }
+  }, 60_000);
 });

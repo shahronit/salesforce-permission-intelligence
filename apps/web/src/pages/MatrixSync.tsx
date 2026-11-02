@@ -6,7 +6,10 @@ import {
   SUBJECT_TYPES,
   WIDE_ACCESS_TYPES,
   accessTypeDef,
+  filterSubjectsToPersona,
   guessMapping,
+  personaNameFromRun,
+  personaScopeMessage,
   sheetOrgMismatch,
   type BlockSubjectType,
   type SheetOrgHint,
@@ -145,6 +148,37 @@ function tabKind(s: SheetMeta, t?: TabConfig) {
   if (s.detected) return s.detected.accessTypeLabel;
   if (s.wide) return `${accessTypeDef(s.wide.accessType)?.label ?? 'Access'} matrix`;
   return 'Not mapped yet';
+}
+
+function PersonaScopeNote({ persona }: { persona: string | null }) {
+  if (!persona) return null;
+  return <p className="rounded-md bg-blue-50 px-3 py-2 text-sm text-slate-800">{personaScopeMessage(persona)}</p>;
+}
+
+function matrixSubjectsLine(s: SheetMeta, t: TabConfig, persona: string | null) {
+  if (t.layout === 'wide') {
+    const cols = t.wide.subjectColumns;
+    const scoped = filterSubjectsToPersona(cols, persona, t.wide.subjectType);
+    if (persona && scoped.keep.length && scoped.skipped.length) {
+      return `Checking only ${scoped.keep.join(', ')} (persona ${persona}). Left unchanged: ${scoped.skipped.join(', ')}.`;
+    }
+    if (persona && scoped.personaMissing) {
+      return `"${persona}" was not found on this tab. Other persona columns will be left unchanged.`;
+    }
+    return `Reading the whole matrix: ${cols.join(', ') || 'no subject columns found'}.`;
+  }
+  if (t.layout === 'blocks') {
+    const samples = s.blocks?.labelRows.find((l) => l.row === t.blocks.subjectRow)?.sample ?? [];
+    const scoped = filterSubjectsToPersona(samples, persona, t.blocks.subjectType);
+    if (persona && scoped.keep.length && scoped.skipped.length) {
+      return `Checking only the ${scoped.keep.join(', ')} block(s) (persona ${persona}). Left unchanged: ${scoped.skipped.join(', ')}.`;
+    }
+    if (persona && scoped.personaMissing && samples.length) {
+      return `"${persona}" was not found on this tab. Other persona blocks will be left unchanged.`;
+    }
+    return `Reading the whole matrix: ${s.blocks?.blockCount ?? 0} subject block(s).`;
+  }
+  return null;
 }
 
 type LinkView = {
@@ -743,6 +777,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
     () => (runs.data ?? []).filter((r) => r.status.startsWith('Completed') && (!environmentId || r.environment_id === environmentId)),
     [runs.data, environmentId],
   );
+  const scopePersona = personaNameFromRun(envRuns.find((r) => r.id === scopeRun)?.name);
   const apps = useQuery({
     queryKey: ['scope-apps', environmentId],
     queryFn: () => api<{ apps: AppSummary[] }>(`/api/environments/${environmentId}/apps`),
@@ -943,17 +978,13 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
             <p className="text-xs text-slate-500">
               Choosing a tab reads the entire matrix on that sheet. Match leaves the cell as it is. Unmatch updates the cell. Missing access in the sheet is added as a new row. All of those edits are marked sky blue.
             </p>
+            <PersonaScopeNote persona={scopePersona} />
             <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
               {preview.sheets.map((s, i) => {
                 const t = tabs[i];
                 if (!t || !include[i]) return null;
                 const setTab = (next: TabConfig) => setTabs((cur) => cur.map((x, j) => (j === i ? next : x)));
-                const subjects =
-                  t.layout === 'wide'
-                    ? t.wide.subjectColumns.join(', ') || 'no subject columns found'
-                    : t.layout === 'blocks'
-                      ? `${s.blocks?.blockCount ?? 0} subject block(s)`
-                      : null;
+                const subjects = matrixSubjectsLine(s, t, scopePersona);
                 const showSubject = t.kind !== 'personas';
                 return (
                   <div key={`${s.name}-${i}`} className="space-y-3 bg-slate-50/80 px-3 py-3">
@@ -1005,7 +1036,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
                         <p className="self-end text-sm text-slate-600">Each subject is a persona. The whole matrix on this tab is read.</p>
                       )}
                     </div>
-                    {subjects ? <p className="text-xs text-slate-600">Reading the whole matrix: {subjects}.</p> : null}
+                    {subjects ? <p className="text-xs text-slate-600">{subjects}</p> : null}
                     <ProblemList problems={problems[i] ?? []} ready="Ready. The whole tab will be compared with the org." />
                     <details className="text-xs">
                       <summary className="cursor-pointer text-slate-600">Preview first rows</summary>
@@ -1054,6 +1085,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
                 </select>
               </label>
             </div>
+            <PersonaScopeNote persona={scopePersona} />
             <p className="text-xs text-slate-500">Each sync runs a fresh read-only extraction of this org, then compares it with the matrix.</p>
             <label className="mt-2 flex items-center gap-2 text-sm">
               <input
@@ -1190,6 +1222,7 @@ function RunNow({ link }: { link: LinkView }) {
     );
   }
   const own = (runs.data ?? []).filter((r) => r.status.startsWith('Completed') && r.environment_id === link.environmentId);
+  const runPersona = personaNameFromRun(own.find((r) => r.id === runId)?.name);
   return (
     <div className="space-y-2 rounded-md border border-slate-200 p-2">
       <input
@@ -1207,6 +1240,7 @@ function RunNow({ link }: { link: LinkView }) {
           </option>
         ))}
       </select>
+      <PersonaScopeNote persona={runPersona} />
       <div className="flex gap-2">
         <Button disabled={run.isPending} onClick={() => run.mutate()}>
           Start

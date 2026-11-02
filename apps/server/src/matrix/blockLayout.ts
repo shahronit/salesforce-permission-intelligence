@@ -1,4 +1,5 @@
-import type { BlockSheetConfig, BlockSubjectType } from '@spi/shared';
+import { filterSubjectsToPersona, type BlockSheetConfig, type BlockSubjectType } from '@spi/shared';
+import { personaFromRunId } from '../jobs/scope.js';
 import { parseFlag } from '../validation/check.js';
 import { AccessModel, cellAccess, grantsAnything, matrixRows, OBJECT_FLAGS, type CellAccess, type ObjectFlag, type RecordTypeInfo, type ResolvedBlockSubject } from './accessModel.js';
 import type { FillKind, RawTab } from './types.js';
@@ -347,9 +348,29 @@ export function compareBlocks(model: AccessModel, raw: RawTab, cfg: BlockSheetCo
 
   type Subject = { block: (typeof t.blocks)[number]; name: string; resolved: ResolvedBlockSubject };
   const subjects: Subject[] = [];
+  const persona = personaFromRunId(model.runId);
+  const blockNames = t.blocks.map((b) => subjectName(subjectRow[b.start] ?? '')).filter(Boolean);
+  const scoped = filterSubjectsToPersona(blockNames, persona, cfg.subjectType);
+  const keepNames = new Set(scoped.keep.map((n) => n.toLowerCase()));
+  if (persona && scoped.personaMissing) {
+    const why = `This run is for persona "${persona}", which was not found on this tab. Other persona blocks were left unchanged.`;
+    out.results.push({
+      sheet: tab,
+      row: cfg.subjectRow,
+      subjectType: cfg.subjectType,
+      subject: persona,
+      item: '(all rows)',
+      expected: '',
+      actual: '',
+      result: 'Subject not found',
+      explanation: why,
+    });
+    out.log.push([tab, String(cfg.subjectRow), persona, '', '', '', '', 'Subject not found', why]);
+  }
   for (const block of t.blocks) {
     const name = subjectName(subjectRow[block.start] ?? '');
     if (!name) continue;
+    if (persona && (scoped.keep.length !== blockNames.length || scoped.personaMissing) && !keepNames.has(name.toLowerCase())) continue;
     const resolved = model.resolve(cfg.subjectType, name);
     if (!resolved.found || !resolved.members.length) {
       const result = resolved.found ? 'Not in this run' : 'Subject not found';

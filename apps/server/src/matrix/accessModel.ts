@@ -1,6 +1,6 @@
-import type { BlockSubjectType } from '@spi/shared';
+import { subjectsMatchPersona, type BlockSubjectType } from '@spi/shared';
 import { getDb } from '../db/client.js';
-import { getRunScope } from '../jobs/scope.js';
+import { getRunScope, personaFromRunId, scopedUserIds } from '../jobs/scope.js';
 import { SubjectResolver, type Holder } from '../validation/resolve.js';
 
 export const OBJECT_FLAGS = ['create', 'read', 'edit', 'delete', 'view_all', 'modify_all'] as const;
@@ -260,11 +260,9 @@ export class AccessModel {
 
   /** A persona run ("User persona - X") stands for the users it was scoped to, even without Persona Management mappings. */
   private runPersona(input: string, out: ResolvedBlockSubject) {
-    const run = getDb().prepare('SELECT name FROM runs WHERE id = ?').get(this.runId) as { name: string | null } | undefined;
-    const persona = /^user persona\s*-\s*(.+)$/i.exec(run?.name ?? '')?.[1]?.trim();
-    const bare = input.replace(/^user persona\s*-\s*/i, '').trim();
-    const userIds = getRunScope(this.runId)?.userIds ?? [];
-    if (!persona || lower(persona) !== lower(bare) || !userIds.length) return out;
+    const persona = personaFromRunId(this.runId);
+    const userIds = scopedUserIds(this.runId);
+    if (!persona || !subjectsMatchPersona(input, persona) || !userIds.length) return out;
     const psIds = new Set<string>();
     const holders = new Map<string, Holder>();
     for (const id of userIds) {

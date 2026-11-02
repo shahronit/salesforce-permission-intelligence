@@ -16,6 +16,7 @@ import { getDb, newId, nowIso } from '../db/client.js';
 import { jiraClient } from '../integrations/jira.js';
 import { getIntegration } from '../integrations/store.js';
 import { createRun } from '../jobs/runner.js';
+import { personaFromRunId } from '../jobs/scope.js';
 import { runValidationCheck, summarize, validationDir } from '../validation/check.js';
 import { sheetFromGrid, type ParsedSheet } from '../validation/parseUpload.js';
 import { AccessModel } from './accessModel.js';
@@ -114,12 +115,18 @@ export function resumeSyncs() {
 }
 
 async function startRun(link: LinkRow, sync: SyncRow) {
-  const stored = JSON.parse(link.run_config_json) as { config: Record<string, unknown> };
+  const stored = JSON.parse(link.run_config_json) as { config: Record<string, unknown>; scopeFromRunId?: string | null };
+  const persona = stored.scopeFromRunId ? personaFromRunId(stored.scopeFromRunId) : null;
   const cfg = runConfigSchema.parse({
     ...stored.config,
     environmentIds: [link.environment_id],
     compareEnvironments: false,
-    name: (sync.ticket_key.trim() ? `${sync.ticket_key} security matrix` : 'security matrix').slice(0, 120),
+    name: (persona
+      ? `User persona - ${persona}`
+      : sync.ticket_key.trim()
+        ? `${sync.ticket_key} security matrix`
+        : 'security matrix'
+    ).slice(0, 120),
   });
   const deadline = Date.now() + 3 * 3600_000;
   for (;;) {
@@ -143,7 +150,7 @@ async function waitForRun(runId: string) {
 }
 
 /** Long-layout sheets for the check, with matrix tabs pivoted, plus the problems that stop the check. */
-export function prepareSheets(parsed: ParsedSheet[], sheets: MatrixSheetConfig[], raw: RawTab[]) {
+export function prepareSheets(parsed: ParsedSheet[], sheets: MatrixSheetConfig[], raw: RawTab[], persona?: string | null) {
   const byName = new Map(parsed.map((s) => [s.name, s]));
   const rawByName = new Map(raw.map((t) => [t.name, t]));
   const longSheets: ParsedSheet[] = [];
@@ -166,7 +173,7 @@ export function prepareSheets(parsed: ParsedSheet[], sheets: MatrixSheetConfig[]
         problems.push(...p.map((x) => `${cfg.sheetName}: ${x}`));
         continue;
       }
-      const pivot = pivotWide(sheet, cfg);
+      const pivot = pivotWide(sheet, cfg, persona);
       longSheets.push(pivot.sheet);
       longCfgs.push(pivot.cfg);
     } else {
@@ -233,7 +240,7 @@ export async function runSync(syncId: string) {
     const read = await source.read();
     const parsed = read.tabs.map((t) => sheetFromGrid(t.name, t.grid)).filter((s): s is ParsedSheet => Boolean(s));
     const sheets = JSON.parse(link.sheets_json) as MatrixSheetConfig[];
-    const prepared = prepareSheets(parsed, sheets, read.tabs);
+    const prepared = prepareSheets(parsed, sheets, read.tabs, personaFromRunId(runId));
     if (prepared.problems.length) throw new Error(`The sheet no longer matches the saved mapping: ${prepared.problems.join('. ')}`);
     if (!prepared.longCfgs.length && !prepared.blockCfgs.length) throw new Error('No tabs are included in this link.');
 

@@ -295,6 +295,46 @@ describe('Security Matrix Sync', () => {
     ]);
   });
 
+  it('limits mapping to the persona when a persona extraction run is selected', async () => {
+    const PERSONA_TAB = {
+      ...MATRIX_TAB,
+      name: 'Personas',
+      headers: ['Object', 'Sales Rep', 'Sales Manager'],
+      sample: [
+        ['Account', 'CRE', 'CRED'],
+        ['Contact', 'R', ''],
+      ],
+      wide: { accessType: 'object_permissions', itemColumn: 'Object', subjectColumns: ['Sales Rep', 'Sales Manager'] },
+    };
+    stubMatrixFetch({ sourceKind: 'upload_xlsx', sourceRef: 'upl_p', title: 'personas.xlsx', sheets: [PERSONA_TAB] }, (url) => {
+      if (url === '/api/runs') {
+        return json([
+          {
+            id: 'run_p',
+            name: 'User persona - Sales Rep',
+            status: 'Completed',
+            environment_id: 'env_1',
+            environment_alias: 'uat',
+            started_at: '2026-10-01T10:00:00Z',
+            created_at: '2026-10-01T10:00:00Z',
+          },
+        ]);
+      }
+    });
+    renderMatrix();
+    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'personas.xlsx')] } });
+    await screen.findByLabelText('This tab is Personas');
+    fireEvent.change(screen.getByLabelText('This tab is Personas'), { target: { value: 'personas' } });
+    expect(screen.getByText(/Reading the whole matrix: Sales Rep, Sales Manager/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByLabelText('Org connection').querySelectorAll('option')).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText('Org connection'), { target: { value: 'env_1' } });
+    fireEvent.change(screen.getByLabelText('Extraction scope'), { target: { value: 'run_p' } });
+    expect(screen.getAllByText(/This extraction is for persona "Sales Rep"/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Checking only Sales Rep \(persona Sales Rep\)/)).toBeTruthy();
+    expect(screen.getByText(/Left unchanged: Sales Manager/)).toBeTruthy();
+  });
+
   it('warns when the chosen org does not match the sheet and still allows saving', async () => {
     vi.stubGlobal(
       'fetch',

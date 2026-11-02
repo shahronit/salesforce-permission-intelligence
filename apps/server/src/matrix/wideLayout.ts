@@ -1,4 +1,4 @@
-import { accessTypeDef, normalizeHeader, WIDE_ACCESS_TYPES, type ValidationSheetConfig, type WideSheetConfig } from '@spi/shared';
+import { accessTypeDef, filterSubjectsToPersona, normalizeHeader, WIDE_ACCESS_TYPES, type ValidationSheetConfig, type WideSheetConfig } from '@spi/shared';
 import { parseFlag } from '../validation/check.js';
 import type { ParsedSheet } from '../validation/parseUpload.js';
 import {
@@ -44,12 +44,14 @@ function decode(codec: Codec, flags: string[], raw: string): string[] {
 }
 
 /** Turns a matrix tab into long rows (one per item and subject column), keeping the source row number. */
-export function pivotWide(sheet: ParsedSheet, cfg: WideSheetConfig): { sheet: ParsedSheet; cfg: ValidationSheetConfig } {
+export function pivotWide(sheet: ParsedSheet, cfg: WideSheetConfig, persona?: string | null): { sheet: ParsedSheet; cfg: ValidationSheetConfig } {
   const spec = WIDE_SPEC[cfg.accessType];
   const def = accessTypeDef(cfg.accessType)!;
   const itemIdx = sheet.headers.indexOf(cfg.itemColumn);
   const objIdx = cfg.objectColumn ? sheet.headers.indexOf(cfg.objectColumn) : -1;
-  const subjectIdx = cfg.subjectColumns.map((h) => sheet.headers.indexOf(h));
+  const scoped = filterSubjectsToPersona(cfg.subjectColumns, persona, cfg.subjectType);
+  const subjectColumns = scoped.keep;
+  const subjectIdx = subjectColumns.map((h) => sheet.headers.indexOf(h));
   const flagHeaders = spec.flags.map((f) => def.fields.find((x) => x.id === f)?.label ?? f);
   const headers = [SUBJECT_HEADER, ...(objIdx >= 0 ? [OBJECT_HEADER] : []), ITEM_HEADER, ...flagHeaders];
   const rows: ParsedSheet['rows'] = [];
@@ -57,7 +59,7 @@ export function pivotWide(sheet: ParsedSheet, cfg: WideSheetConfig): { sheet: Pa
     const item = (cells[itemIdx] ?? '').trim();
     if (!item) continue;
     const obj = objIdx >= 0 ? (cells[objIdx] ?? '').trim() : null;
-    cfg.subjectColumns.forEach((subject, i) => {
+    subjectColumns.forEach((subject, i) => {
       const raw = cells[subjectIdx[i]] ?? '';
       rows.push({ n, cells: [subject, ...(obj !== null ? [obj] : []), item, ...decode(spec.codec, spec.flags, raw)] });
     });

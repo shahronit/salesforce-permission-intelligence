@@ -1,4 +1,4 @@
-import { describeScope, isScoped, type RunScope } from '@spi/shared';
+import { describeScope, isScoped, personaNameFromRun, suggestRunName, type RunConfig, type RunScope } from '@spi/shared';
 import { getDb } from '../db/client.js';
 import { chunk } from '../salesforce/soqlGuard.js';
 import { getAppScope, listApps, queryIn, soqlInList } from '../salesforce/scopeLookups.js';
@@ -164,4 +164,49 @@ export function getRunScope(runId: string): ResolvedScope | null {
     | { resolved_json: string }
     | undefined;
   return row ? (JSON.parse(row.resolved_json) as ResolvedScope) : null;
+}
+
+function runConfig(runId: string): { name: string | null; cfg: Partial<RunConfig> } | null {
+  const run = getDb().prepare('SELECT name, config_json FROM runs WHERE id = ?').get(runId) as
+    | { name: string | null; config_json: string }
+    | undefined;
+  if (!run) return null;
+  let cfg: Partial<RunConfig> = {};
+  try {
+    const parsed = JSON.parse(run.config_json) as Partial<RunConfig> & { config?: Partial<RunConfig> };
+    cfg = parsed.config ?? parsed;
+  } catch {
+    cfg = {};
+  }
+  return { name: run.name, cfg };
+}
+
+/** User IDs this extraction was scoped to: resolved scope first, then the stored run config. */
+export function scopedUserIds(runId: string): string[] {
+  const resolved = getRunScope(runId)?.userIds;
+  if (resolved?.length) return resolved;
+  return runConfig(runId)?.cfg.scope?.userIds ?? [];
+}
+
+/**
+ * Persona this extraction stands for: a user-scoped run named "User persona - X", or the common
+ * job title of the scoped users. Full-org runs are not treated as a single persona.
+ */
+export function personaFromRunId(runId: string): string | null {
+  const run = runConfig(runId);
+  if (!run) return null;
+  const scope = run.cfg.scope;
+  const userIds = scope?.userIds ?? [];
+  const users = scope?.users ?? [];
+  if (!userIds.length && !users.length) return null;
+  const fromName = personaNameFromRun(run.name);
+  if (fromName) return fromName;
+  if (userIds.length) {
+    const placeholders = userIds.map(() => '?').join(',');
+    const dbUsers = getDb()
+      .prepare(`SELECT name, title FROM sf_users WHERE run_id = ? AND id IN (${placeholders})`)
+      .all(runId, ...userIds) as Array<{ name: string; title: string | null }>;
+    if (dbUsers.length) return personaNameFromRun(suggestRunName(dbUsers));
+  }
+  return personaNameFromRun(suggestRunName(users));
 }

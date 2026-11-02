@@ -1,4 +1,4 @@
-import { SUBJECT_TYPES, accessTypeDef, type MatrixSheetConfig, type ValidationSheetConfig, type WideSheetConfig } from '@spi/shared';
+import { SUBJECT_TYPES, accessTypeDef, subjectsMatchPersona, type MatrixSheetConfig, type ValidationSheetConfig, type WideSheetConfig } from '@spi/shared';
 import type { ActualData } from '../validation/check.js';
 import type { ParsedSheet } from '../validation/parseUpload.js';
 import { detectFlagStyle, formatFlag, sameFlag } from './values.js';
@@ -183,12 +183,18 @@ function applyWide(b: Builder, sheet: ParsedSheet, cfg: WideSheetConfig, rows: R
   const objCol = cfg.objectColumn ? sheet.headers.indexOf(cfg.objectColumn) : -1;
   const bySourceRow = new Map(sheet.rows.map((r) => [r.n, r.cells]));
   const appended = new Map<string, number>();
-  const encode = (subject: string, data: ActualData) =>
-    type === 'tab_settings' ? data.value || 'Hidden' : encoders.get(lower(subject))!(data.flags ?? {});
+  const headerFor = (subject: string | null) => {
+    if (!subject) return null;
+    if (subjectCol.has(lower(subject))) return cfg.subjectColumns.find((h) => lower(h) === lower(subject)) ?? subject;
+    return cfg.subjectColumns.find((h) => subjectsMatchPersona(h, subject)) ?? null;
+  };
+  const encode = (header: string, data: ActualData) =>
+    type === 'tab_settings' ? data.value || 'Hidden' : encoders.get(lower(header))!(data.flags ?? {});
 
   for (const row of rows) {
-    const c = subjectCol.get(lower(row.subject));
-    if (c === undefined || c < 0) continue;
+    const header = headerFor(row.subject);
+    const c = header ? subjectCol.get(lower(header)) : undefined;
+    if (header == null || c === undefined || c < 0) continue;
     const data = parse(row);
     if (row.source_row !== null) {
       const r = ROW_OFFSET + row.source_row - 1;
@@ -200,7 +206,7 @@ function applyWide(b: Builder, sheet: ParsedSheet, cfg: WideSheetConfig, rows: R
         continue;
       }
       if (!CHANGE_RESULTS.has(row.result)) continue;
-      const after = encode(row.subject ?? '', data);
+      const after = encode(header, data);
       const same =
         type === 'tab_settings' ? lower(before).replace(/[^a-z]/g, '') === lower(after).replace(/[^a-z]/g, '') : wideCellEquals(type, before, data.flags ?? {});
       if (same) continue;
@@ -229,7 +235,7 @@ function applyWide(b: Builder, sheet: ParsedSheet, cfg: WideSheetConfig, rows: R
       b.fills.push({ r, c: itemCol, kind: 'added' });
       if (objCol >= 0) b.fills.push({ r, c: objCol, kind: 'added' });
     }
-    setCell(b, r, c, encode(row.subject ?? '', data), 'added');
+    setCell(b, r, c, encode(header, data), 'added');
     b.counts.added++;
     b.log.push([b.tab, 'Added', row.subject ?? '', row.item ?? '', sheet.headers[c], 'Not listed', b.grid[r][c], row.result, row.explanation ?? '']);
   }

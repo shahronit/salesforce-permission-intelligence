@@ -204,6 +204,43 @@ describe('validate access against an uploaded sheet', () => {
     expect(all.find((r) => r.subject === 'Someone')).toMatchObject({ result: 'Needs review', explanation: expect.stringContaining('Unknown subject type') });
   });
 
+  it('checks only the same persona as a persona-scoped extraction run', async () => {
+    const orig = getDb().prepare('SELECT name, config_json FROM runs WHERE id = ?').get(runId) as { name: string; config_json: string };
+    const user = getDb()
+      .prepare('SELECT id, name, username FROM sf_users WHERE run_id = ? AND title = ?')
+      .get(runId, 'Account Executive') as { id: string; name: string; username: string };
+    const cfg = JSON.parse(orig.config_json) as Record<string, unknown>;
+    cfg.scope = {
+      orgId: null,
+      userIds: [user.id],
+      users: [{ id: user.id, name: user.name, username: user.username }],
+      permissionSetIds: ['0PS000000000001AAA'],
+      permissionSetNames: ['Sales_Base'],
+      profileNames: [],
+    };
+    getDb().prepare('UPDATE runs SET name = ?, config_json = ? WHERE id = ?').run('User persona - Account Executive', JSON.stringify(cfg), runId);
+    try {
+      const res = await upload(
+        csv([
+          ['Subject Type', 'Subject', 'Object', 'Read', 'Edit'],
+          ['Persona', 'Account Executive', 'Account', 'TRUE', 'TRUE'],
+          ['Persona', 'Sales Manager', 'Account', 'TRUE', 'TRUE'],
+          ['User', 'sales.rep@example.test', 'Opportunity', 'TRUE', 'TRUE'],
+        ]),
+        'persona-scope.csv',
+      );
+      expect(res.statusCode).toBe(200);
+      const up = res.json();
+      expect((await check(up.id, autoSheets(up.sheets))).statusCode).toBe(200);
+      const all = rows(up.id);
+      expect(all.filter((r) => r.subject === 'Sales Manager')).toEqual([]);
+      expect(all.some((r) => r.subject === 'Account Executive')).toBe(true);
+      expect(all.find((r) => r.subject === 'sales.rep@example.test' && r.item === 'Opportunity')?.result).toBe('Match');
+    } finally {
+      getDb().prepare('UPDATE runs SET name = ?, config_json = ? WHERE id = ?').run(orig.name, orig.config_json, runId);
+    }
+  });
+
   it('checks permission set and group assignments per user', async () => {
     const res = await upload(
       csv([

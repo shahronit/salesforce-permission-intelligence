@@ -6,7 +6,7 @@ vi.hoisted(() => {
 
 import fs from 'node:fs';
 import ExcelJS from 'exceljs';
-import { suggestRunName } from '@spi/shared';
+import { filterSubjectsToPersona, personaNameFromRun, suggestRunName } from '@spi/shared';
 import { config } from '../src/config.js';
 import { closeDb, getDb, newId, nowIso } from '../src/db/client.js';
 import { compareRuns } from '../src/analysis/comparison.js';
@@ -55,6 +55,33 @@ describe('run names', () => {
     expect(suggestRunName([], 'Sales Console')).toBe('App - Sales Console');
     expect(runName({ name: '  My audit  ' })).toBe('My audit');
     expect(runName({})).toBe('Full org inventory');
+  });
+
+  it('reads a single persona from a persona run name and filters workbook subjects to it', () => {
+    expect(personaNameFromRun('User persona - Field Technician')).toBe('Field Technician');
+    expect(personaNameFromRun('user persona - Sales Rep')).toBe('Sales Rep');
+    expect(personaNameFromRun('User persona - Rep +1 more')).toBeNull();
+    expect(personaNameFromRun('Full org inventory')).toBeNull();
+    expect(filterSubjectsToPersona(['Sales Rep', 'Sales Manager'], 'Sales Rep', 'persona')).toEqual({
+      keep: ['Sales Rep'],
+      skipped: ['Sales Manager'],
+      personaMissing: false,
+    });
+    expect(filterSubjectsToPersona(['User persona - Sales Rep', 'Manager'], 'Sales Rep', 'persona')).toEqual({
+      keep: ['User persona - Sales Rep'],
+      skipped: ['Manager'],
+      personaMissing: false,
+    });
+    expect(filterSubjectsToPersona(['Sales_Base', 'Sales_Manager_Plus'], 'Sales Rep', 'permission_set')).toEqual({
+      keep: ['Sales_Base', 'Sales_Manager_Plus'],
+      skipped: [],
+      personaMissing: false,
+    });
+    expect(filterSubjectsToPersona(['Sales Manager'], 'Sales Rep', 'persona')).toEqual({
+      keep: [],
+      skipped: ['Sales Manager'],
+      personaMissing: true,
+    });
   });
 });
 

@@ -82,6 +82,7 @@ describe('Validate Against Sheet', () => {
       </QueryClientProvider>,
     );
 
+    expect(await screen.findByText(/This extraction is for persona "Field Technician"/)).toBeTruthy();
     const file = new File(['Who,Object,Read\nField Tech,Account,TRUE'], 'expected.csv', { type: 'text/csv' });
     fireEvent.change(await screen.findByLabelText('Upload sheet'), { target: { files: [file] } });
     await screen.findByText(/This tab will not be updated until it is mapped/);

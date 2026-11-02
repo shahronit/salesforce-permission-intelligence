@@ -4,6 +4,7 @@ import {
   ACCESS_TYPES,
   accessTypeDef,
   mappingProblems,
+  subjectsMatchPersona,
   type AccessTypeDef,
   type SubjectType,
   type ValidationCheckBody,
@@ -11,7 +12,7 @@ import {
 } from '@spi/shared';
 import { config } from '../config.js';
 import { getDb, nowIso } from '../db/client.js';
-import { getRunScope } from '../jobs/scope.js';
+import { getRunScope, personaFromRunId } from '../jobs/scope.js';
 import type { ParsedSheet } from './parseUpload.js';
 import { SubjectResolver, parseSubjectType, type ResolvedSubject } from './resolve.js';
 
@@ -430,6 +431,9 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
 
   const resolver = new SubjectResolver(runId);
   const scope = getRunScope(runId);
+  const persona = personaFromRunId(runId);
+  const sawPersona = new Set<string>();
+  const skippedOtherPersona = new Set<string>();
   const scopeObjects = scope?.objects ? new Set(scope.objects.map(lower)) : null;
   const indexCache = new Map<string, OrgIndex>();
   const indexFor = (accessType: string, subject: ResolvedSubject, userId?: string) => {
@@ -480,6 +484,13 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
       if (!def.subjects.includes(subjectType)) {
         review('', `${def.label} cannot be checked for a ${subjectType.replace('_', ' ')}.`);
         continue;
+      }
+      if (persona && subjectType === 'persona') {
+        if (subjectsMatchPersona(subjectInput, persona)) sawPersona.add(sheet.name);
+        else {
+          skippedOtherPersona.add(sheet.name);
+          continue;
+        }
       }
 
       // Expected item and values from the row.
@@ -673,11 +684,26 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
       }
       const reasons = reviewReasons(def.id, subject);
       if (reasons.length) {
-        if (result !== 'Match') result = 'Needs review';
+        // Personas still write back Match / Unmatch / Missing like profiles and permission sets.
+        if (result !== 'Match' && subjectType !== 'persona') result = 'Needs review';
         explanation = `${explanation} ${reasons.join(' ')}`;
       }
       if (subject.note) explanation = `${explanation} ${subject.note}`;
       push(result, actual, explanation, data);
+    }
+    if (persona && (cfg.subjectType === 'persona' || cfg.subjectType === 'column') && !sawPersona.has(sheet.name) && (cfg.subjectType === 'persona' || skippedOtherPersona.has(sheet.name))) {
+      out.push({
+        sheet: sheet.name,
+        row: null,
+        subjectType: 'persona',
+        subject: persona,
+        accessType: def.id,
+        item: '',
+        expected: '',
+        actual: '',
+        result: 'Subject not found',
+        explanation: `This run is for persona "${persona}", which was not found on this tab. Other persona rows were not checked.`,
+      });
     }
   }
 
@@ -723,7 +749,7 @@ export function runValidationCheck(validationId: string, body: ValidationCheckBo
         item: item.display,
         expected: 'Not listed',
         actual,
-        result: review.length ? 'Needs review' : 'Extra in org',
+        result: review.length && g.subject.type !== 'persona' ? 'Needs review' : 'Extra in org',
         explanation: `The org grants this, but the sheet does not list it for this ${g.subject.type.replace('_', ' ')}.${scopeNote}${review.length ? ` ${review.join(' ')}` : ''}`,
         data: {
           flags: PEOPLE_TYPES.has(g.def.id) ? { [spec.main!]: users === indexes.length ? true : null } : { ...item.flags },

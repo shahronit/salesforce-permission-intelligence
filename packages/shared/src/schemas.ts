@@ -56,6 +56,9 @@ export function describeScope(scope: RunScope | null | undefined): string {
   return `Scoped extraction - not a full org inventory: ${parts.join(', ')}`;
 }
 
+const PERSONA_RUN = /^user persona\s*-\s*(.+)$/i;
+const MIXED_PERSONA_RUN = /\+\d+\s+more$/i;
+
 /** Suggested run name, for example "User persona - Field Technician", from the selected users' common title. */
 export function suggestRunName(
   users: Array<{ name: string; title?: string | null }>,
@@ -69,6 +72,50 @@ export function suggestRunName(
   }
   if (appLabel) return `App - ${appLabel}`;
   return 'Full org inventory';
+}
+
+/** Persona from a run named "User persona - X". Mixed titles ("X +N more") are not a single persona. */
+export function personaNameFromRun(name: string | null | undefined): string | null {
+  const m = PERSONA_RUN.exec((name ?? '').trim());
+  if (!m) return null;
+  const rest = m[1].trim();
+  if (!rest || MIXED_PERSONA_RUN.test(rest)) return null;
+  return rest;
+}
+
+function personaKey(value: string) {
+  return value.replace(PERSONA_RUN, '$1').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** True when a sheet subject (column, block, or row) is the same persona as the extraction run. */
+export function subjectsMatchPersona(subject: string, persona: string): boolean {
+  const a = personaKey(subject);
+  const b = personaKey(persona);
+  return Boolean(a && b && a === b);
+}
+
+/**
+ * When an extraction is for one persona, keep only that persona's subjects from the workbook.
+ * Other personas are skipped so they are not compared or updated. Permission set / profile
+ * subjects that are not this persona stay as they are (the whole matrix is still checked).
+ */
+export function filterSubjectsToPersona(
+  subjects: string[],
+  persona: string | null | undefined,
+  subjectType?: string | null,
+): { keep: string[]; skipped: string[]; personaMissing: boolean } {
+  if (!persona) return { keep: subjects, skipped: [], personaMissing: false };
+  const matching = subjects.filter((s) => subjectsMatchPersona(s, persona));
+  if (matching.length) {
+    const keepSet = new Set(matching);
+    return { keep: matching, skipped: subjects.filter((s) => !keepSet.has(s)), personaMissing: false };
+  }
+  if (subjectType === 'persona') return { keep: [], skipped: subjects, personaMissing: true };
+  return { keep: subjects, skipped: [], personaMissing: false };
+}
+
+export function personaScopeMessage(persona: string) {
+  return `This extraction is for persona "${persona}". When the workbook lists that persona (as a column, block, or row), only that persona is compared and written back: match leaves the cell, unmatch updates it, and missing access is added as a new row (sky blue). Other personas are left unchanged.`;
 }
 
 export const runNameSchema = z.string().trim().max(120);
