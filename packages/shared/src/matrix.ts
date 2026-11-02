@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { appScopeSchema } from './schemas.js';
 import { validationSheetSchema } from './validation.js';
 
 const secret = z.string().trim().min(1).max(20_000);
@@ -114,6 +115,8 @@ export const matrixLinkSchema = z.object({
   environmentId: z.string().min(1),
   /** Copy the scope and categories of this earlier run; otherwise the default categories for the whole org. */
   scopeFromRunId: z.string().min(1).nullable().optional(),
+  /** Limit extraction to objects and fields on this Lightning app's tabs. Combined with a copied run's scope when both are set. */
+  app: appScopeSchema.nullable().optional(),
   sheets: z.array(matrixSheetSchema).min(1).max(50),
   jiraJql: z.string().trim().max(2000).optional().default(''),
   triggerStatus: z.string().trim().min(1).max(100).default('Ready for QA'),

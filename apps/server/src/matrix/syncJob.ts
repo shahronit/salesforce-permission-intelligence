@@ -261,8 +261,8 @@ export async function runSync(syncId: string) {
       storeBlockResults(validationId, checkName, [...blocks.values()].flatMap((o) => o.results), prepared.longCfgs.length > 0, sheets);
     }
 
-    // 3. Add the updated tabs and the change log; the original tabs are never edited.
-    setStatus(syncId, 'Writing', 'Adding the updated tabs');
+    // 3. Uploads: edit original tabs in place (sky blue) and append missing org rows. Live Google/SharePoint files get new tabs instead.
+    setStatus(syncId, 'Writing', 'Updating the matrix');
     const run = db
       .prepare(`SELECT r.name, r.org_id, r.org_name, r.environment_label FROM runs r WHERE r.id = ?`)
       .get(runId) as { name: string | null; org_id: string | null; org_name: string | null; environment_label: string | null };
@@ -274,6 +274,7 @@ export async function runSync(syncId: string) {
     const plan = buildUpdate({
       tabs: included.map((cfg) => ({ raw: rawByName.get(cfg.sheetName)!, parsed: parsed.find((p) => p.name === cfg.sheetName)!, cfg })),
       rows,
+      inPlace: link.source_kind.startsWith('upload'),
       meta: {
         ticketKey: sync.ticket_key,
         ticketSummary: sync.ticket_summary,

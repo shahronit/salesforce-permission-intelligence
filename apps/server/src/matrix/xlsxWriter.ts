@@ -8,10 +8,41 @@ function plainValue(v: ExcelJS.CellValue): ExcelJS.CellValue {
   return v;
 }
 
+function paint(cell: ExcelJS.Cell, kind: TabWrite['fills'][number]['kind']) {
+  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${FILL_COLORS[kind]}` } };
+}
+
+function writeCellValue(cell: ExcelJS.Cell, value: string, previous?: ExcelJS.CellValue) {
+  if (typeof previous === 'boolean' && /^(true|false)$/i.test(value)) {
+    cell.value = value.toLowerCase() === 'true';
+    return;
+  }
+  if (value === '') {
+    if (previous !== undefined) cell.value = null;
+    return;
+  }
+  cell.value = value;
+}
+
+/** Patch an existing tab: update changed cells in place and append rows the org has that the sheet did not list. */
+function applyInPlace(ws: ExcelJS.Worksheet, w: TabWrite) {
+  for (const f of w.fills) {
+    if (f.kind !== 'changed' && f.kind !== 'added') continue;
+    if (f.r >= w.sourceRowCount) continue;
+    const cell = ws.getCell(f.r + 1, f.c + 1);
+    writeCellValue(cell, w.grid[f.r]?.[f.c] ?? '', cell.value);
+    paint(cell, f.kind);
+  }
+  for (let r = w.sourceRowCount; r < w.grid.length; r++) {
+    const row = w.grid[r] ?? [];
+    row.forEach((v, c) => v !== '' && (ws.getCell(r + 1, c + 1).value = v));
+    w.fills.filter((f) => f.r === r).forEach((f) => paint(ws.getCell(f.r + 1, f.c + 1), f.kind));
+  }
+}
+
 /**
- * Adds the update tabs to a workbook: the stored .xlsx (other tabs untouched) or, for a CSV source, a new
- * workbook holding the CSV as its first tab. Copied tabs keep the source tab's formatting, column widths,
- * and original cell values; only changed and added cells are overwritten (sky blue).
+ * Uploads: original tabs are edited in place (sky blue) and only missing org rows are appended.
+ * Extra tabs (the change log) are still added. Google/SharePoint writers add new tabs instead.
  */
 export async function workbookWithTabs(opts: { original: Buffer | null; csvTab?: RawTab; writes: TabWrite[] }): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
@@ -22,6 +53,11 @@ export async function workbookWithTabs(opts: { original: Buffer | null; csvTab?:
     opts.csvTab.grid.forEach((row, r) => row.forEach((v, c) => v !== '' && (ws.getCell(r + 1, c + 1).value = v)));
   }
   for (const w of opts.writes) {
+    const existing = w.sourceTab ? wb.getWorksheet(w.sourceTab) : undefined;
+    if (existing && w.title === w.sourceTab) {
+      applyInPlace(existing, w);
+      continue;
+    }
     const ws = wb.addWorksheet(w.title);
     const src = w.sourceTab ? wb.getWorksheet(w.sourceTab) : undefined;
     if (src) {
@@ -52,12 +88,10 @@ export async function workbookWithTabs(opts: { original: Buffer | null; csvTab?:
             if (v !== null && v !== undefined && v !== '') cell.value = v;
             continue;
           }
-          if (typeof s.value === 'boolean' && /^(true|false)$/i.test(value)) {
-            cell.value = value.toLowerCase() === 'true';
-            continue;
-          }
+          writeCellValue(cell, value, s.value);
+          continue;
         }
-        if (value !== '') cell.value = value;
+        writeCellValue(cell, value);
       }
     });
     for (const range of src ? ((src.model as { merges?: string[] }).merges ?? []) : []) {
@@ -72,11 +106,10 @@ export async function workbookWithTabs(opts: { original: Buffer | null; csvTab?:
       }
     }
     for (const f of w.fills) {
-      ws.getCell(f.r + 1, f.c + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${FILL_COLORS[f.kind]}` } };
+      paint(ws.getCell(f.r + 1, f.c + 1), f.kind);
     }
     for (const r of w.boldRows) {
       const srcRow = r - w.rowOffset + 1;
-      // Copied rows keep the source tab's fonts.
       if (src && srcRow >= 1 && srcRow <= w.sourceRowCount) continue;
       ws.getRow(r + 1).font = { bold: true };
     }

@@ -6,6 +6,7 @@ import { api, apiUpload } from '../api';
 import { Button, Card, ErrorBanner, PageHeader, StatusBadge, Table, WarningBanner } from '../components';
 import { LongMapping, SELECT, SheetCard, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
 import { DownloadLink } from './RunFiles';
+import type { AppScopePreview, AppSummary } from './ScopePicker';
 
 const INPUT = 'mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-sm';
 
@@ -666,6 +667,8 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
   const [name, setName] = useState('');
   const [environmentId, setEnvironmentId] = useState('');
   const [scopeRun, setScopeRun] = useState('');
+  const [useApp, setUseApp] = useState(false);
+  const [appId, setAppId] = useState('');
   const [jql, setJql] = useState('');
   const [status, setStatus] = useState('Ready for QA');
   const [movers, setMovers] = useState('');
@@ -676,6 +679,18 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
     () => (runs.data ?? []).filter((r) => r.status.startsWith('Completed') && (!environmentId || r.environment_id === environmentId)),
     [runs.data, environmentId],
   );
+  const apps = useQuery({
+    queryKey: ['scope-apps', environmentId],
+    queryFn: () => api<{ apps: AppSummary[] }>(`/api/environments/${environmentId}/apps`),
+    enabled: useApp && !!environmentId,
+    retry: false,
+  });
+  const appScope = useQuery({
+    queryKey: ['scope-app', environmentId, appId],
+    queryFn: () => api<AppScopePreview>(`/api/environments/${environmentId}/apps/${appId}/scope`),
+    enabled: useApp && !!environmentId && !!appId,
+    retry: false,
+  });
 
   const take = (p: Preview) => {
     setPreview(p);
@@ -688,7 +703,24 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
   const fromFile = useMutation({ mutationFn: (f: File) => apiUpload<Preview>('/api/matrix/preview/upload', f), onSuccess: take });
 
   const problems = preview ? preview.sheets.map((s, i) => (include[i] ? tabProblems(s, tabs[i]) : [])) : [];
-  const ready = preview && include.some(Boolean) && problems.every((p) => !p.length) && name.trim() && environmentId && status.trim();
+  const app = useApp && appScope.data
+    ? {
+        definitionId: appScope.data.app.definitionId,
+        applicationId: appScope.data.app.applicationId,
+        developerName: appScope.data.app.developerName,
+        label: appScope.data.app.label,
+        objectApiNames: appScope.data.objectApiNames,
+        tabNames: appScope.data.tabNames,
+      }
+    : null;
+  const ready =
+    preview &&
+    include.some(Boolean) &&
+    problems.every((p) => !p.length) &&
+    name.trim() &&
+    environmentId &&
+    status.trim() &&
+    (!useApp || Boolean(app));
   const save = useMutation({
     mutationFn: () =>
       api('/api/matrix/links', {
@@ -700,6 +732,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
           sourceTitle: preview!.title,
           environmentId,
           scopeFromRunId: scopeRun || null,
+          app,
           jiraJql: jql,
           triggerStatus: status.trim(),
           allowedMovers: movers
@@ -780,8 +813,8 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
           <p className="text-sm text-slate-700">
             {SOURCE_LABEL[preview.sourceKind]}: <strong>{preview.title}</strong>, {preview.sheets.length} tab(s).{' '}
             {preview.sourceKind.startsWith('upload')
-              ? 'Each sync overwrites the stored file with an exact copy of the original tabs plus a sky-blue updated copy to download (charts and pivot tables may not carry over).'
-              : 'Each sync adds an exact copy of each checked tab (updated cells in sky blue); existing tabs are never changed.'}
+              ? 'Each sync overwrites the stored file in place: original tabs keep their layout, changed cells turn sky blue, and new org rows are appended. A dated copy is also saved to download (charts and pivot tables may not carry over).'
+              : 'Each sync adds new tabs to this file (updated cells in sky blue); existing tabs are never changed.'}
           </p>
         ) : null}
       </section>
@@ -842,6 +875,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
                   onChange={(e) => {
                     setEnvironmentId(e.target.value);
                     setScopeRun('');
+                    setAppId('');
                   }}
                 >
                   <option value="">Choose…</option>
@@ -865,6 +899,49 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
               </label>
             </div>
             <p className="text-xs text-slate-500">Each sync runs a fresh read-only extraction of this org, then compares it with the matrix.</p>
+            <label className="mt-2 flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                aria-label="Limit to an app"
+                checked={useApp}
+                disabled={!environmentId}
+                onChange={() => {
+                  setUseApp((v) => !v);
+                  setAppId('');
+                }}
+              />
+              Limit to an app — only extract objects and fields on that app's tabs, plus who can see the app
+            </label>
+            {useApp ? (
+              <div className="space-y-2">
+                <ErrorBanner error={(apps.error ?? appScope.error) as Error | null} />
+                <label className="block text-sm">
+                  App
+                  <select
+                    aria-label="App"
+                    className={SELECT}
+                    value={appId}
+                    onChange={(e) => setAppId(e.target.value)}
+                    disabled={!environmentId}
+                  >
+                    <option value="">{apps.isFetching ? 'Loading apps…' : 'Choose an app'}</option>
+                    {(apps.data?.apps ?? []).map((a) => (
+                      <option key={a.definitionId} value={a.definitionId}>
+                        {a.label} ({a.developerName}
+                        {a.uiType ? `, ${a.uiType === 'Aloha' ? 'Classic' : a.uiType}` : ''})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {appScope.isFetching ? <p className="text-sm text-slate-500">Resolving app tabs…</p> : null}
+                {appScope.data ? (
+                  <p className="text-xs text-slate-600">
+                    <strong>{appScope.data.objectApiNames.length}</strong> object(s) from <strong>{appScope.data.tabs.length}</strong> tab(s).
+                    {appScope.data.unmappedTabs.length ? ` Not tied to an object: ${appScope.data.unmappedTabs.join(', ')}.` : ''}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             <WarningBanner
               message={
                 environmentId
@@ -1141,7 +1218,7 @@ export default function MatrixSync() {
     <>
       <PageHeader
         title="Security Matrix Sync"
-        subtitle="Link a security matrix (Google Sheet, SharePoint/OneDrive Excel, or an uploaded Excel or CSV) to an org. When a Jira ticket moves to Ready for QA, the org is extracted read-only, compared with the matrix, and an exact copy of each checked tab is added with updated cells in sky blue, labelled with the ticket. Existing tabs and Salesforce are never changed."
+        subtitle="Link a security matrix (Google Sheet, SharePoint/OneDrive Excel, or an uploaded Excel or CSV) to an org. When a Jira ticket moves to Ready for QA, the org is extracted read-only and compared with the matrix. Uploaded files are overwritten in place: changed cells turn sky blue, and rows the org has that the sheet did not list are appended. Salesforce is never changed."
       />
       <div className="space-y-6">
         <section className="space-y-3">

@@ -264,6 +264,7 @@ export function buildUpdate(input: {
   existingTitles: string[];
   /** Comparisons for object level access matrix tabs, by tab name. */
   blocks?: Map<string, BlockOutcome>;
+  inPlace?: boolean;
 }): UpdatePlan {
   const titles = [...input.existingTitles];
   const date = new Date(input.meta.transitionedAt).toISOString().slice(0, 10);
@@ -271,12 +272,12 @@ export function buildUpdate(input: {
   const writes: TabWrite[] = [];
   const log: string[][] = [];
   const totals = { changed: 0, added: 0, unchecked: 0 };
+  const inPlace = Boolean(input.inPlace);
 
   for (const { raw, parsed, cfg } of input.tabs) {
-    const title = uniqueTabTitle(
-      input.meta.ticketKey.trim() ? `Updated ${input.meta.ticketKey} ${date}` : `Updated ${date}`,
-      titles,
-    );
+    const title = inPlace
+      ? raw.name
+      : uniqueTabTitle(input.meta.ticketKey.trim() ? `Updated ${input.meta.ticketKey} ${date}` : `Updated ${date}`, titles);
     titles.push(title);
     const width = Math.max(parsed.headers.length, ...raw.grid.map((r) => r?.length ?? 0), 1);
     const grid = raw.grid.map((r) => Array.from({ length: width }, (_, i) => r?.[i] ?? ''));

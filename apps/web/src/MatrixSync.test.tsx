@@ -108,7 +108,22 @@ describe('Security Matrix Sync', () => {
         if (url.startsWith('/api/integrations/google/gcloud')) return json(GCLOUD);
         if (url === '/api/matrix/links') return json(init?.method === 'POST' ? { id: 'mxl_1' } : []);
         if (url.startsWith('/api/matrix/syncs')) return json([]);
-        if (url === '/api/environments') return json([{ id: 'env_1', alias: 'uat', label: 'Sandbox', org_name: 'Acme UAT' }]);
+        const path = String(url);
+        if (path === '/api/environments') return json([{ id: 'env_1', alias: 'uat', label: 'Sandbox', org_name: 'Acme UAT' }]);
+        if (path.includes('/apps/') && path.endsWith('/scope')) {
+          return json({
+            app: { definitionId: '06m000000000001AAA', applicationId: '02u000000000001AAA', developerName: 'Sales_Console', label: 'Sales Console', namespacePrefix: null, uiType: 'Lightning' },
+            tabs: [{ tabDefinitionId: '01r1', name: 'standard-Account', label: 'Accounts', sobjectName: 'Account', mapped: true }],
+            objectApiNames: ['Account'],
+            tabNames: ['standard-Account'],
+            unmappedTabs: [],
+            visibilityCount: 2,
+            visibilityError: null,
+          });
+        }
+        if (path.endsWith('/apps')) {
+          return json({ apps: [{ definitionId: '06m000000000001AAA', applicationId: '02u000000000001AAA', developerName: 'Sales_Console', label: 'Sales Console', namespacePrefix: null, uiType: 'Lightning' }] });
+        }
         if (url === '/api/runs') return json([]);
         if (url === '/api/matrix/preview/upload') return json(PREVIEW);
         return json({});
@@ -140,6 +155,10 @@ describe('Security Matrix Sync', () => {
     await waitFor(() => expect(screen.getByLabelText('Org connection').querySelectorAll('option')).toHaveLength(2));
     expect(save.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Org connection'), { target: { value: 'env_1' } });
+    fireEvent.click(screen.getByLabelText('Limit to an app'));
+    await waitFor(() => expect(screen.getByLabelText('App').querySelectorAll('option')).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText('App'), { target: { value: '06m000000000001AAA' } });
+    await waitFor(() => expect(document.body.textContent ?? '').toMatch(/1 object\(s\) from 1 tab\(s\)/));
     fireEvent.change(screen.getByLabelText('Allowed movers'), { target: { value: 'dev@acme.test; architect@acme.test' } });
     expect(save.disabled).toBe(false);
 
@@ -152,6 +171,7 @@ describe('Security Matrix Sync', () => {
       sourceRef: 'upl_1',
       environmentId: 'env_1',
       scopeFromRunId: null,
+      app: { definitionId: '06m000000000001AAA', developerName: 'Sales_Console', label: 'Sales Console', objectApiNames: ['Account'], tabNames: ['standard-Account'] },
       triggerStatus: 'Ready for QA',
       allowedMovers: ['dev@acme.test', 'architect@acme.test'],
       sheets: [{ layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base'] }],

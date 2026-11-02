@@ -143,7 +143,19 @@ async function validateLink(body: MatrixLinkInput) {
     }
     base = JSON.parse(run.config_json);
   }
-  const config = runConfigSchema.parse({ ...base, environmentIds: [body.environmentId], compareEnvironments: false });
+  const merged = { ...base, environmentIds: [body.environmentId], compareEnvironments: false } as Record<string, unknown>;
+  if (body.app) {
+    const prev = (merged.scope as Record<string, unknown> | null | undefined) ?? {
+      orgId: null,
+      userIds: [],
+      users: [],
+      permissionSetIds: [],
+      permissionSetNames: [],
+      profileNames: [],
+    };
+    merged.scope = { ...prev, app: body.app };
+  }
+  const config = runConfigSchema.parse(merged);
   const expected: MatrixSourceKind[] = body.sourceKind.startsWith('upload') ? ['upload_xlsx', 'upload_csv'] : [sourceKindForUrl(body.sourceRef)];
   if (!expected.includes(body.sourceKind)) throw Object.assign(new Error('The source type does not match the link.'), { statusCode: 400 });
   const read = await sourceFor(body.sourceKind, body.sourceRef).read();

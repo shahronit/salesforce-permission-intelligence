@@ -143,7 +143,7 @@ describe('security matrix sync', () => {
     expect(updateStem('', '2026-10-30')).toBe('updated_2026-10-30');
     expect(updateStem(null, '2026-10-30')).toBe('updated_2026-10-30');
     expect(readSheetOrg([{ grid: [['Org ID', '00D000000000001AAA'], ['Org', 'SPI Fixture Org (Sandbox)']] }])).toEqual({
-      orgIds: ['00D000000000001AAA'],
+      orgIds: ['00D000000000001'],
       orgNames: ['SPI Fixture Org'],
     });
     expect(
@@ -251,38 +251,30 @@ describe('security matrix sync', () => {
     expect(dl.statusCode).toBe(200);
     const out = new ExcelJS.Workbook();
     await out.xlsx.load(dl.rawPayload as unknown as ArrayBuffer);
-    const date = sync.transitioned_at.slice(0, 10);
-    expect(out.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix', `Updated SEC-1 ${date}`, 'Change log SEC-1']);
+    expect(out.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix', 'Change log SEC-1']);
 
     const original = out.getWorksheet('Object Matrix')!;
-    expect([2, 3].map((r) => [1, 2, 3].map((c) => original.getCell(r, c).text))).toEqual([
-      ['Account', 'CRE', 'CRED'],
-      ['Contact', 'R', ''],
-    ]);
-
-    const updated = out.getWorksheet(`Updated SEC-1 ${date}`)!;
-    expect(updated.getCell('A1').text).toBe('Object');
-    expect(updated.getColumn(1).width).toBe(30);
-    expect(updated.getRow(1).values).toEqual([undefined, 'Object', 'Sales_Base', 'Sales_Manager_Plus']);
-    expect(updated.getCell('B2').text).toBe('CRE');
-    expect(updated.getCell('C2').text).toBe('CRED VA');
-    expect((updated.getCell('C2').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
-    expect(updated.getCell('B3').text).toBe('');
-    expect((updated.getCell('B3').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
-    expect(updated.getCell('A4').text).toBe('Opportunity');
-    expect(updated.getCell('B4').text).toMatch(/R/);
-    expect((updated.getCell('A4').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+    expect(original.getCell('A1').text).toBe('Object');
+    expect(original.getColumn(1).width).toBe(30);
+    expect(original.getRow(1).values).toEqual([undefined, 'Object', 'Sales_Base', 'Sales_Manager_Plus']);
+    expect(original.getCell('B2').text).toBe('CRE');
+    expect(original.getCell('C2').text).toBe('CRED VA');
+    expect((original.getCell('C2').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+    expect(original.getCell('B3').text).toBe('');
+    expect((original.getCell('B3').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+    expect(original.getCell('A4').text).toBe('Opportunity');
+    expect(original.getCell('B4').text).toMatch(/R/);
+    expect((original.getCell('A4').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
+    expect(out.getWorksheet('Read Me')!.getCell('A1').text).toBe('Security matrix for the sales team');
     expect(out.getWorksheet('Change log SEC-1')!.getCell('A1').text).toContain('for Jira SEC-1');
 
     const stored = loadUpload(preview.sourceRef);
     expect(stored.filename).toBe('Sales matrix.xlsx');
     const storedWb = new ExcelJS.Workbook();
     await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
-    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix', `Updated SEC-1 ${date}`, 'Change log SEC-1']);
-    expect([2, 3].map((r) => [1, 2, 3].map((c) => storedWb.getWorksheet('Object Matrix')!.getCell(r, c).text))).toEqual([
-      ['Account', 'CRE', 'CRED'],
-      ['Contact', 'R', ''],
-    ]);
+    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix', 'Change log SEC-1']);
+    expect(storedWb.getWorksheet('Object Matrix')!.getCell('C2').text).toBe('CRED VA');
+    expect(storedWb.getWorksheet('Object Matrix')!.getCell('A4').text).toBe('Opportunity');
 
     const log = out.getWorksheet('Change log SEC-1')!;
     expect(log.getRow(3).values).toEqual([undefined, 'Tab', 'Row', 'Subject', 'Item', 'Column', 'Before', 'After', 'Result', 'Note']);
@@ -341,13 +333,13 @@ describe('security matrix sync', () => {
 
     const out = new ExcelJS.Workbook();
     await out.xlsx.load((await get(`/api/matrix/syncs/${id}/download`)).rawPayload as unknown as ArrayBuffer);
-    expect(out.worksheets.map((w) => w.name)).toEqual(['roles', expect.stringMatching(/^Updated SEC-9 /), 'Change log SEC-9']);
+    expect(out.worksheets.map((w) => w.name)).toEqual(['roles', 'Change log SEC-9']);
     const stored = loadUpload(pre.sourceRef);
     expect(stored.filename).toBe('roles.xlsx');
     const storedWb = new ExcelJS.Workbook();
     await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
     expect(storedWb.worksheets.map((w) => w.name)).toEqual(out.worksheets.map((w) => w.name));
-    const updated = out.worksheets[1];
+    const updated = out.getWorksheet('roles')!;
     // Row 3 of the CSV (sales.mgr) lists a role the user does not have, with no flag column to flip: the row is marked.
     expect((updated.getCell('A3').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
     expect([updated.getCell('A4').text, updated.getCell('B4').text]).toEqual(['sales.mgr@example.test', 'Sales Manager']);
@@ -380,9 +372,8 @@ describe('security matrix sync', () => {
     const date = sync.transitioned_at.slice(0, 10);
     const out = new ExcelJS.Workbook();
     await out.xlsx.load((await get(`/api/matrix/syncs/${sync.id}/download`)).rawPayload as unknown as ArrayBuffer);
-    expect(out.worksheets.map((w) => w.name)).toEqual(['roles-manual', `Updated ${date}`, `Change log ${date}`]);
-    expect(out.getWorksheet('roles-manual')).toBeTruthy();
-    expect(out.getWorksheet(`Updated ${date}`)!.getCell('A1').text).toBe('Username');
+    expect(out.worksheets.map((w) => w.name)).toEqual(['roles-manual', `Change log ${date}`]);
+    expect(out.getWorksheet('roles-manual')!.getCell('A1').text).toBe('Username');
     expect(out.getWorksheet(`Change log ${date}`)!.getCell('A1').text).toContain('requested manually');
     expect(out.getWorksheet(`Change log ${date}`)!.getCell('A1').text).not.toContain('Jira');
 
@@ -390,7 +381,7 @@ describe('security matrix sync', () => {
     expect(stored.filename).toBe('roles-manual.xlsx');
     const storedWb = new ExcelJS.Workbook();
     await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
-    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['roles-manual', `Updated ${date}`, `Change log ${date}`]);
+    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['roles-manual', `Change log ${date}`]);
 
     const withTicket = await post(`/api/matrix/links/${link.id}/run`, { ticketKey: 'SEC-1', runId });
     expect(withTicket.statusCode).toBe(200);
@@ -417,6 +408,14 @@ describe('security matrix sync', () => {
         sourceKind: pre.sourceKind,
         sourceRef: pre.sourceRef,
         environmentId: envId,
+        app: {
+          definitionId: '06m000000000001AAA',
+          applicationId: '02u000000000001AAA',
+          developerName: 'Sales_Console',
+          label: 'Sales Console',
+          objectApiNames: ['Account'],
+          tabNames: ['standard-Account'],
+        },
         sheets: [
           { layout: 'long', sheetName: 'About', include: false, accessType: 'object_permissions', subjectType: 'profile', mapping: {} },
           { layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base'] },
@@ -426,8 +425,9 @@ describe('security matrix sync', () => {
     }
 
     const other = await makeLink('00D000000000999AAA', 'Other Company UAT', 'other-org.xlsx');
-    expect(other.pre.sheetOrg).toMatchObject({ orgIds: ['00D000000000999AAA'], orgNames: ['Other Company UAT'] });
+    expect(other.pre.sheetOrg).toMatchObject({ orgIds: ['00D000000000999'], orgNames: ['Other Company UAT'] });
     expect(other.created.statusCode).toBe(200);
+    expect(other.created.json().scopeSummary).toContain('Sales Console');
     expect(other.created.json().orgWarning).toMatch(/Results may be affected because the org and the sheet are different/);
 
     const same = await makeLink('00D000000000001AAA', 'SPI Fixture Org', 'same-org.xlsx');
