@@ -7,7 +7,12 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': { target: process.env.SPI_PROXY ?? 'http://127.0.0.1:4317', changeOrigin: false },
+      '/api': {
+        target: process.env.SPI_PROXY ?? 'http://127.0.0.1:4317',
+        changeOrigin: false,
+        timeout: 600_000,
+        proxyTimeout: 600_000,
+      },
     },
   },
   build: {

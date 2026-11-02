@@ -206,18 +206,15 @@ describe('Security Matrix Sync', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
     const file = new File(['x'], 'Sales matrix.xlsx');
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [file] } });
-    await screen.findByText('Object permissions matrix');
-    expect((screen.getByLabelText('Layout for Object Matrix') as HTMLSelectElement).value).toBe('wide');
+    await screen.findByLabelText('This tab is Object Matrix');
+    expect((screen.getByLabelText('This tab is Object Matrix') as HTMLSelectElement).value).toBe('object_level_access');
+    expect(screen.getByText(/Reading the whole matrix: Sales_Base, Sales_Manager_Plus/)).toBeTruthy();
     expect((screen.getByLabelText('Link name') as HTMLInputElement).value).toBe('Sales matrix');
     expect((screen.getByLabelText('Trigger status') as HTMLInputElement).value).toBe('Ready for QA');
 
     const save = screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('Matrix subject type for Object Matrix'), { target: { value: 'permission_set' } });
-    fireEvent.click(screen.getByLabelText('Subject column Sales_Base'));
-    fireEvent.click(screen.getByLabelText('Subject column Sales_Manager_Plus'));
-    expect(screen.getByText(/Choose at least one subject column/)).toBeTruthy();
-    fireEvent.click(screen.getByLabelText('Subject column Sales_Base'));
+    fireEvent.change(screen.getByLabelText('Subject type for Object Matrix'), { target: { value: 'permission_set' } });
     await waitFor(() => expect(screen.getByLabelText('Org connection').querySelectorAll('option')).toHaveLength(2));
     expect(save.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Org connection'), { target: { value: 'env_1' } });
@@ -240,32 +237,26 @@ describe('Security Matrix Sync', () => {
       app: { definitionId: '06m000000000001AAA', developerName: 'Sales_Console', label: 'Sales Console', objectApiNames: ['Account'], tabNames: ['standard-Account'] },
       triggerStatus: 'Ready for QA',
       allowedMovers: ['dev@acme.test', 'architect@acme.test'],
-      sheets: [{ layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base'] }],
+      sheets: [{ layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base', 'Sales_Manager_Plus'] }],
     });
   });
 
-  it('selects every mappable tab and leaves unrecognized tabs off until mapped', async () => {
+  it('maps all mappable tabs by default and can switch to one tab', async () => {
     stubMatrixFetch({ ...PREVIEW, title: 'Sales matrix.xlsx', sheets: [MATRIX_TAB, READ_ME] });
     renderMatrix();
     fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'Sales matrix.xlsx')] } });
-    await screen.findByText('Object permissions matrix');
-    expect((screen.getByLabelText('Check sheet Object Matrix') as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText('Check sheet Read Me') as HTMLInputElement).checked).toBe(false);
-    expect(screen.getByText('Not mapped yet')).toBeTruthy();
+    await screen.findByLabelText('This tab is Object Matrix');
+    expect((screen.getByLabelText('Map all tabs') as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/1 of 2 selected/)).toBeTruthy();
+    expect(screen.queryByLabelText('This tab is Read Me')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Select none' }));
-    expect((screen.getByLabelText('Check sheet Object Matrix') as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByLabelText('Map one tab'));
+    fireEvent.change(screen.getByLabelText('Tab to map'), { target: { value: '1' } });
+    expect(screen.getByLabelText('This tab is Read Me')).toBeTruthy();
+    expect((screen.getByLabelText('This tab is Read Me') as HTMLSelectElement).value).toBe('');
+    expect(screen.getByText(/1 of 2 selected/)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement).disabled).toBe(true);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Select all mappable tabs' }));
-    expect((screen.getByLabelText('Check sheet Object Matrix') as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText('Check sheet Read Me') as HTMLInputElement).checked).toBe(false);
-
-    fireEvent.click(screen.getByLabelText('Check sheet Read Me'));
-    expect((screen.getByLabelText('Check sheet Read Me') as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByLabelText('Layout for Read Me')).toBeTruthy();
   });
 
   it('warns that a CSV is a single tab', async () => {
@@ -281,10 +272,10 @@ describe('Security Matrix Sync', () => {
     renderMatrix();
     fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'grooming.xlsx')] } });
-    await screen.findByText('Object level access');
-    expect((screen.getByLabelText('Layout for Object Level Access') as HTMLSelectElement).value).toBe('blocks');
-    expect((screen.getByLabelText('Block subject type for Object Level Access') as HTMLSelectElement).value).toBe('persona');
-    expect(screen.getByText(/Y\/N, Yes\/No, TRUE\/FALSE/)).toBeTruthy();
+    await screen.findByLabelText('This tab is Object Level Access');
+    expect((screen.getByLabelText('This tab is Object Level Access') as HTMLSelectElement).value).toBe('personas');
+    expect(screen.getByText(/Each subject is a persona/)).toBeTruthy();
+    expect(screen.getByText(/Reading the whole matrix: 2 subject block\(s\)/)).toBeTruthy();
     await waitFor(() => expect(screen.getByLabelText('Org connection').querySelectorAll('option')).toHaveLength(2));
     fireEvent.change(screen.getByLabelText('Org connection'), { target: { value: 'env_1' } });
     expect((screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement).disabled).toBe(false);
@@ -330,9 +321,8 @@ describe('Security Matrix Sync', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'Sales matrix.xlsx')] } });
-    await screen.findByText('Object permissions matrix');
-    fireEvent.change(screen.getByLabelText('Matrix subject type for Object Matrix'), { target: { value: 'permission_set' } });
-    fireEvent.click(screen.getByLabelText('Subject column Sales_Base'));
+    await screen.findByLabelText('This tab is Object Matrix');
+    fireEvent.change(screen.getByLabelText('Subject type for Object Matrix'), { target: { value: 'permission_set' } });
     await waitFor(() => expect(screen.getByLabelText('Org connection').querySelectorAll('option')).toHaveLength(2));
     fireEvent.change(screen.getByLabelText('Org connection'), { target: { value: 'env_1' } });
     expect(await screen.findByText(/Results may be affected because the org and the sheet are different/)).toBeTruthy();

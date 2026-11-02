@@ -16,7 +16,7 @@ import { blockItems, detectBlocks, matchItem, suggestBlocks } from '../matrix/bl
 import { downloadHeaders, safeFilename } from '../reports/download.js';
 import { summarize, validationDir } from '../validation/check.js';
 import { detectLayout } from '../validation/layouts.js';
-import { MAX_UPLOAD_BYTES, parseUpload, sheetFromGrid, type ParsedSheet } from '../validation/parseUpload.js';
+import { MAX_UPLOAD_BYTES, readRawTabs, sheetFromGrid, type ParsedSheet } from '../validation/parseUpload.js';
 
 function sendError(reply: FastifyReply, err: unknown, fallback = 500) {
   const status = (err as { statusCode?: number }).statusCode ?? fallback;
@@ -189,12 +189,15 @@ export function registerMatrixRoutes(app: FastifyInstance) {
       }
       const filename = safeFilename(original).slice(0, 200);
       try {
-        await parseUpload(req.body, filename);
+        const tabs = await readRawTabs(req.body, filename);
+        if (!tabs.some((t) => t.grid.some((row) => row.some(Boolean)))) {
+          return reply.code(400).send({ error: 'No rows were found in the file.' });
+        }
         const id = saveUpload(req.body, filename);
         const kind: MatrixSourceKind = /\.(csv|txt)$/i.test(filename) ? 'upload_csv' : 'upload_xlsx';
-        const read = await sourceFor(kind, id).read();
+        const read = { title: filename, tabs };
         audit('matrix.preview', id, filename);
-        return { sourceKind: kind, sourceRef: id, title: filename, sheets: sheetMeta(read), sheetOrg: readSheetOrg(read.tabs) };
+        return { sourceKind: kind, sourceRef: id, title: filename, sheets: sheetMeta(read), sheetOrg: readSheetOrg(tabs) };
       } catch (err) {
         return sendError(reply, err, 400);
       }

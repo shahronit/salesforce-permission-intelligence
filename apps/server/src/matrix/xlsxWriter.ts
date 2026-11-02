@@ -47,7 +47,7 @@ function applyInPlace(ws: ExcelJS.Worksheet, w: TabWrite) {
 export async function workbookWithTabs(opts: { original: Buffer | null; csvTab?: RawTab; writes: TabWrite[] }): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   if (opts.original) {
-    await wb.xlsx.load(opts.original as unknown as ArrayBuffer);
+    await wb.xlsx.load(opts.original as unknown as ArrayBuffer, { ignoreNodes: ['drawing', 'legacyDrawing', 'vmlDrawing'] });
   } else if (opts.csvTab) {
     const ws = wb.addWorksheet(opts.csvTab.name.replace(/[[\]:*?/\\]/g, '-').slice(0, 31) || 'Sheet1');
     opts.csvTab.grid.forEach((row, r) => row.forEach((v, c) => v !== '' && (ws.getCell(r + 1, c + 1).value = v)));

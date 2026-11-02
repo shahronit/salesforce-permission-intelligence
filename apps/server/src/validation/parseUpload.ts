@@ -12,6 +12,8 @@ export type ParsedSheet = {
   rows: Array<{ n: number; cells: string[] }>;
 };
 
+type RawGrid = { name: string; grid: string[][] };
+
 function fail(message: string, statusCode = 400): never {
   throw Object.assign(new Error(message), { statusCode });
 }
@@ -69,6 +71,7 @@ function parseCsv(buf: Buffer, name: string): ParsedSheet[] {
 }
 
 const MAX_SHEET_COLS = 512;
+const EXCELJS_IGNORE = ['drawing', 'legacyDrawing', 'vmlDrawing', 'headerFooter', 'oleObjects', 'controls', 'picture'];
 
 function cellText(cell: ExcelJS.Cell): string {
   try {
@@ -91,11 +94,122 @@ function cellText(cell: ExcelJS.Cell): string {
 
 function decodeXml(s: string) {
   return s
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'");
+}
+
+function xmlAttr(tag: string, name: string) {
+  const m = new RegExp(`\\s${name}="([^"]*)"`, 'i').exec(tag) ?? new RegExp(`\\s${name}='([^']*)'`, 'i').exec(tag);
+  return m ? decodeXml(m[1]) : '';
+}
+
+function xmlTexts(xml: string, tag: string) {
+  const out: string[] = [];
+  const re = new RegExp(`<(?:[\\w.-]+:)?${tag}\\b[^>]*>([\\s\\S]*?)</(?:[\\w.-]+:)?${tag}>`, 'gi');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml))) out.push(decodeXml(m[1]));
+  return out;
+}
+
+function a1ToRowCol(ref: string) {
+  const m = /^([A-Z]+)(\d+)$/i.exec(ref.trim());
+  if (!m) return null;
+  let col = 0;
+  for (const ch of m[1].toUpperCase()) col = col * 26 + (ch.charCodeAt(0) - 64);
+  return { row: Number(m[2]), col };
+}
+
+function densify(sparse: string[][]) {
+  return Array.from(sparse, (row) => (row ? Array.from(row, (c) => c ?? '') : []));
+}
+
+function parseSharedStrings(xml: string) {
+  const out: string[] = [];
+  const re = /<(?:[\w.-]+:)?si\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?si>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml))) out.push(clean(xmlTexts(m[1], 't').join('')));
+  return out;
+}
+
+function cellFromXml(attrs: string, inner: string, strings: string[]) {
+  const t = xmlAttr(attrs, 't').toLowerCase();
+  if (t === 'inlinestr') return clean(xmlTexts(inner, 't').join(''));
+  const v = xmlTexts(inner, 'v')[0] ?? '';
+  if (t === 's') {
+    const i = Number(v);
+    return Number.isInteger(i) && i >= 0 ? (strings[i] ?? '') : '';
+  }
+  if (t === 'b') return v === '1' || v.toLowerCase() === 'true' ? 'TRUE' : 'FALSE';
+  if (t === 'e') return '';
+  return clean(v);
+}
+
+function gridFromSheetXml(xml: string, strings: string[]) {
+  const sparse: string[][] = [];
+  let last = 0;
+  const re = /<(?:[\w.-]+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]+:)?c>)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml))) {
+    const pos = a1ToRowCol(xmlAttr(m[1], 'r'));
+    if (!pos || pos.row > MAX_UPLOAD_ROWS || pos.col > MAX_SHEET_COLS || pos.col < 1) continue;
+    const value = cellFromXml(m[1], m[2] ?? '', strings);
+    if (!value) continue;
+    const row = sparse[pos.row - 1] ?? (sparse[pos.row - 1] = []);
+    row[pos.col - 1] = value;
+    last = Math.max(last, pos.row);
+  }
+  sparse.length = last;
+  return densify(sparse);
+}
+
+type Zip = {
+  file(name: string | RegExp): { async(type: 'string'): Promise<string> } | null;
+};
+
+function zipText(zip: Zip, name: string) {
+  return zip.file(name)?.async('string') ?? Promise.resolve('');
+}
+
+/** Cell values from the xlsx zip. Skips drawings/styles and the phantom used range Excel often stores. */
+async function parseXlsxZip(buf: Buffer): Promise<RawGrid[] | null> {
+  try {
+    const { default: JSZip } = await import('jszip');
+    const zip = (await JSZip.loadAsync(buf)) as Zip;
+    const workbook = await zipText(zip, 'xl/workbook.xml');
+    if (!workbook) return null;
+    const relsXml = await zipText(zip, 'xl/_rels/workbook.xml.rels');
+    const rels = new Map<string, string>();
+    for (const tag of relsXml.match(/<Relationship\b[^>]*\/?>/gi) ?? []) {
+      const id = xmlAttr(tag, 'Id');
+      const target = xmlAttr(tag, 'Target').replace(/\\/g, '/');
+      if (!id || !target) continue;
+      const path = target.replace(/^\//, '');
+      rels.set(id, path.startsWith('xl/') ? path : `xl/${path}`);
+    }
+    const stringsXml = await zipText(zip, 'xl/sharedStrings.xml');
+    const strings = stringsXml ? parseSharedStrings(stringsXml) : [];
+    const tabs: RawGrid[] = [];
+    for (const tag of workbook.match(/<(?:[\w.-]+:)?sheet\b[^>]*\/?>/gi) ?? []) {
+      const name = xmlAttr(tag, 'name');
+      if (!name) continue;
+      const rId = xmlAttr(tag, 'r:id') || xmlAttr(tag, 'id');
+      const file = rId ? rels.get(rId) : '';
+      if (!file || !/worksheets\//i.test(file)) {
+        tabs.push({ name, grid: [] });
+        continue;
+      }
+      const sheet = await zipText(zip, file);
+      tabs.push({ name, grid: sheet ? gridFromSheetXml(sheet, strings) : [] });
+    }
+    return tabs.length ? tabs : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Sheet names in workbook order from xl/workbook.xml, so tabs ExcelJS skipped still get listed. */
@@ -105,13 +219,7 @@ async function zipSheetNames(buf: Buffer): Promise<string[]> {
     const zip = await JSZip.loadAsync(buf);
     const xml = await zip.file('xl/workbook.xml')?.async('string');
     if (!xml) return [];
-    const names: string[] = [];
-    const tags = xml.match(/<sheet\b[^>]*\/?>/gi) ?? [];
-    for (const tag of tags) {
-      const m = /\sname="([^"]*)"/.exec(tag) ?? /\sname='([^']*)'/.exec(tag);
-      if (m) names.push(decodeXml(m[1]));
-    }
-    return names;
+    return (xml.match(/<(?:[\w.-]+:)?sheet\b[^>]*\/?>/gi) ?? []).map((tag) => xmlAttr(tag, 'name')).filter(Boolean);
   } catch {
     return [];
   }
@@ -120,7 +228,7 @@ async function zipSheetNames(buf: Buffer): Promise<string[]> {
 async function loadWorkbook(buf: Buffer) {
   const wb = new ExcelJS.Workbook();
   try {
-    await wb.xlsx.load(buf as unknown as ArrayBuffer, { ignoreNodes: ['drawing', 'legacyDrawing'] });
+    await wb.xlsx.load(buf as unknown as ArrayBuffer, { ignoreNodes: EXCELJS_IGNORE });
   } catch {
     try {
       await wb.xlsx.load(buf as unknown as ArrayBuffer);
@@ -150,29 +258,20 @@ function allWorksheets(wb: ExcelJS.Workbook, zipNames: string[]) {
   return { sheets: out, missing: zipNames.filter((n) => !seen.has(n)) };
 }
 
+/** Only rows that actually have values. Excel's stored used range is often the whole grid and must not be walked. */
 function worksheetRows(ws: ExcelJS.Worksheet) {
   const byRow = new Map<number, string[]>();
-  ws.eachRow({ includeEmpty: true }, (row, n) => {
+  ws.eachRow({ includeEmpty: false }, (row, n) => {
+    if (n > MAX_UPLOAD_ROWS) return;
     const cells: string[] = [];
-    row.eachCell({ includeEmpty: true }, (cell, col) => {
+    row.eachCell({ includeEmpty: false }, (cell, col) => {
       if (col > MAX_SHEET_COLS) return;
-      cells[col - 1] = cellText(cell);
+      const text = cellText(cell);
+      if (text) cells[col - 1] = text;
     });
-    byRow.set(n, Array.from(cells, (c) => c ?? ''));
+    if (cells.length) byRow.set(n, Array.from(cells, (c) => c ?? ''));
   });
-  const dim = ws.dimensions as { bottom?: number; right?: number } | undefined;
-  let maxRow = Math.max(0, ...byRow.keys(), ws.rowCount || 0, ws.actualRowCount || 0, Number(dim?.bottom) || 0);
-  maxRow = Math.min(maxRow, MAX_UPLOAD_ROWS);
-  if (byRow.size === 0 && maxRow > 0) {
-    const lastCol = Math.min(Math.max(ws.columnCount || 0, ws.actualColumnCount || 0, Number(dim?.right) || 1), MAX_SHEET_COLS);
-    for (let n = 1; n <= maxRow; n++) {
-      const cells: string[] = [];
-      const row = ws.getRow(n);
-      for (let c = 1; c <= lastCol; c++) cells[c - 1] = cellText(row.getCell(c));
-      if (cells.some(Boolean)) byRow.set(n, cells);
-    }
-    maxRow = Math.max(0, ...byRow.keys());
-  }
+  const maxRow = Math.min(Math.max(0, ...byRow.keys()), MAX_UPLOAD_ROWS);
   const raw: Array<{ n: number; cells: string[] }> = [];
   for (let n = 1; n <= maxRow; n++) raw.push({ n, cells: byRow.get(n) ?? [] });
   return raw;
@@ -184,38 +283,34 @@ function gridFromRows(raw: Array<{ n: number; cells: string[] }>) {
   return Array.from(grid, (r) => r ?? []);
 }
 
-async function parseXlsx(buf: Buffer): Promise<ParsedSheet[]> {
-  const wb = await loadWorkbook(buf);
-  const zipNames = await zipSheetNames(buf);
-  const { sheets } = allWorksheets(wb, zipNames);
-  const out: ParsedSheet[] = [];
-  let total = 0;
-  for (const ws of sheets) {
-    const raw = worksheetRows(ws);
-    total += raw.length;
-    if (total > MAX_UPLOAD_ROWS + Math.max(sheets.length, 1)) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
-    const sheet = toSheet(ws.name, raw);
-    if (sheet) out.push(sheet);
-  }
-  return out;
-}
-
-/** Every row of every tab, with blank rows kept, so a copy can keep the original row positions. */
-export async function readRawTabs(buf: Buffer, filename: string): Promise<Array<{ name: string; grid: string[][] }>> {
-  checkFile(buf, filename);
-  const ext = path.extname(filename).toLowerCase();
-  if (ext === '.csv' || ext === '.txt') return [{ name: path.basename(filename, ext) || 'Sheet1', grid: csvRecords(buf) }];
+async function gridsFromExcelJs(buf: Buffer): Promise<RawGrid[]> {
   const wb = await loadWorkbook(buf);
   const zipNames = await zipSheetNames(buf);
   const { sheets, missing } = allWorksheets(wb, zipNames);
-  let total = 0;
-  const tabs = sheets.map((ws) => {
-    const grid = gridFromRows(worksheetRows(ws));
-    total += grid.length;
-    if (total > MAX_UPLOAD_ROWS + Math.max(sheets.length, 1)) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
-    return { name: ws.name, grid };
-  });
+  const tabs = sheets.map((ws) => ({ name: ws.name, grid: gridFromRows(worksheetRows(ws)) }));
   for (const name of missing) tabs.push({ name, grid: [] });
+  return tabs;
+}
+
+async function gridsFromXlsx(buf: Buffer): Promise<RawGrid[]> {
+  return (await parseXlsxZip(buf)) ?? (await gridsFromExcelJs(buf));
+}
+
+function assertRowBudget(tabs: RawGrid[]) {
+  let total = 0;
+  for (const t of tabs) {
+    total += t.grid.length;
+    if (total > MAX_UPLOAD_ROWS + Math.max(tabs.length, 1)) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
+  }
+}
+
+/** Every row of every tab, with blank rows kept, so a copy can keep the original row positions. */
+export async function readRawTabs(buf: Buffer, filename: string): Promise<RawGrid[]> {
+  checkFile(buf, filename);
+  const ext = path.extname(filename).toLowerCase();
+  if (ext === '.csv' || ext === '.txt') return [{ name: path.basename(filename, ext) || 'Sheet1', grid: csvRecords(buf) }];
+  const tabs = await gridsFromXlsx(buf);
+  assertRowBudget(tabs);
   return tabs;
 }
 
@@ -237,9 +332,8 @@ function checkFile(buf: Buffer, filename: string) {
 
 /** Reads an uploaded CSV or .xlsx file into header-aligned string rows. Nothing in the file is executed. */
 export async function parseUpload(buf: Buffer, filename: string): Promise<ParsedSheet[]> {
-  checkFile(buf, filename);
-  const ext = path.extname(filename).toLowerCase();
-  const sheets = ext === '.xlsx' || ext === '.xlsm' ? await parseXlsx(buf) : parseCsv(buf, path.basename(filename, ext) || 'Sheet1');
+  const tabs = await readRawTabs(buf, filename);
+  const sheets = tabs.map((t) => sheetFromGrid(t.name, t.grid)).filter((s): s is ParsedSheet => Boolean(s));
   if (!sheets.length) fail('No rows were found in the file.');
   return sheets;
 }
