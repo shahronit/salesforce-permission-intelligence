@@ -66,7 +66,7 @@ export function subjectName(cell: string) {
 
 /** Finds an object level access matrix in a tab: a row of repeated C, R, U, D (View All, Edit All, FLS) headings. */
 export function detectBlocks(grid: string[][]): BlockTable | null {
-  for (let r = 0; r < Math.min(grid.length, 40); r++) {
+  for (let r = 0; r < Math.min(grid.length, 80); r++) {
     const row = grid[r] ?? [];
     const blocks: Block[] = [];
     for (let c = 0; c < row.length; c++) {

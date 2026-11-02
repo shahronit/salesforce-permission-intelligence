@@ -390,6 +390,26 @@ describe('security matrix sync', () => {
     expect(ticketed.output.filename).toMatch(/updated_SEC-1_\d{4}-\d{2}-\d{2}\.xlsx$/);
   }, 60_000);
 
+  it('lists every worksheet of an uploaded workbook, including hidden and empty tabs', async () => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('About').addRow(['Notes']);
+    const hidden = wb.addWorksheet('Field Access');
+    hidden.state = 'hidden';
+    hidden.addRow(['Object', 'Field', 'Sales_Base']);
+    hidden.addRow(['Account', 'Name', 'R']);
+    wb.addWorksheet('Cover');
+    const obj = wb.addWorksheet('Object Level Access');
+    obj.getCell(1, 1).value = 'Persona';
+    obj.getCell(1, 2).value = 'Sales Rep';
+    obj.getRow(5).values = [undefined, 'Object', 'C', 'R', 'U', 'D'];
+    obj.getRow(6).values = [undefined, 'Account', 'Y', 'Y', 'Y', 'N'];
+    const pre = await uploadMatrix(Buffer.from(await wb.xlsx.writeBuffer()), 'CRM Grooming.xlsx');
+    expect(pre.statusCode).toBe(200);
+    expect(pre.json().sheets.map((s: { name: string }) => s.name)).toEqual(['About', 'Field Access', 'Cover', 'Object Level Access']);
+    expect(pre.json().sheets.find((s: { name: string }) => s.name === 'Object Level Access').blocks).toMatchObject({ blockCount: 1 });
+    expect(pre.json().sheets.find((s: { name: string }) => s.name === 'Cover').rowCount).toBe(0);
+  });
+
   it('warns when the sheet is for a different org than the connected one, and still saves the link', async () => {
     const env = getDb().prepare('SELECT verified_org_id, org_name FROM environments WHERE id = ?').get(envId) as { verified_org_id: string | null; org_name: string | null };
     expect(env.verified_org_id).toBe('00D000000000001AAA');

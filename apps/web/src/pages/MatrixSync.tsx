@@ -1,10 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { SUBJECT_TYPES, WIDE_ACCESS_TYPES, accessTypeDef, sheetOrgMismatch, type SheetOrgHint, type SubjectType } from '@spi/shared';
+import {
+  BLOCK_SUBJECT_TYPES,
+  SUBJECT_TYPES,
+  WIDE_ACCESS_TYPES,
+  accessTypeDef,
+  sheetOrgMismatch,
+  type BlockSubjectType,
+  type SheetOrgHint,
+  type SubjectType,
+} from '@spi/shared';
 import { api, apiUpload } from '../api';
 import { Button, Card, ErrorBanner, PageHeader, StatusBadge, Table, WarningBanner } from '../components';
-import { LongMapping, SELECT, SheetCard, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
+import { LongMapping, ProblemList, SELECT, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
 import { DownloadLink } from './RunFiles';
 import type { AppScopePreview, AppSummary } from './ScopePicker';
 
@@ -43,7 +52,28 @@ type Preview = {
   sheetOrg?: SheetOrgHint;
 };
 type WideConfig = { accessType: string; subjectType: SubjectType | ''; itemColumn: string; objectColumn: string; subjectColumns: string[] };
-type TabConfig = { layout: 'long' | 'wide'; long: SheetConfig; wide: WideConfig };
+type BlockConfig = { subjectType: BlockSubjectType | ''; subjectRow: number; addMissingRows: boolean };
+type TabConfig = { layout: 'long' | 'wide' | 'blocks'; long: SheetConfig; wide: WideConfig; blocks: BlockConfig };
+
+const BLOCK_SUBJECT_LABEL: Record<BlockSubjectType, string> = {
+  persona: 'Persona',
+  profile: 'Profile',
+  permission_set: 'Permission set',
+  permission_set_group: 'Permission set group',
+  role: 'Role',
+  user: 'User',
+};
+
+export function sheetMappable(s: SheetMeta) {
+  return Boolean(s.detected || s.wide || s.blocks);
+}
+
+function tabKind(s: SheetMeta) {
+  if (s.blocks) return 'Object level access';
+  if (s.detected) return s.detected.accessTypeLabel;
+  if (s.wide) return `${accessTypeDef(s.wide.accessType)?.label ?? 'Access'} matrix`;
+  return 'Not mapped yet';
+}
 
 type LinkView = {
   id: string;
@@ -538,6 +568,11 @@ function MicrosoftCard({ cfg }: { cfg: Integrations['microsoft'] }) {
   );
 }
 
+function suggestedBlockType(s: SheetMeta): BlockSubjectType {
+  const raw = s.blocks?.suggestion?.subjectType ?? s.blocks?.labelRows.find((l) => l.subjectType)?.subjectType ?? 'profile';
+  return (BLOCK_SUBJECT_TYPES as readonly string[]).includes(raw) ? (raw as BlockSubjectType) : 'profile';
+}
+
 function initialTab(s: SheetMeta): TabConfig {
   const long = initialConfig(s);
   const w = s.wide;
@@ -548,8 +583,14 @@ function initialTab(s: SheetMeta): TabConfig {
     objectColumn: w?.objectColumn ?? '',
     subjectColumns: w?.subjectColumns ?? [],
   };
-  if (!s.detected && w) return { layout: 'wide', long, wide };
-  return { layout: 'long', long, wide };
+  const blocks: BlockConfig = {
+    subjectType: suggestedBlockType(s),
+    subjectRow: s.blocks?.suggestion?.subjectRow ?? s.blocks?.labelRows[0]?.row ?? 1,
+    addMissingRows: true,
+  };
+  if (s.blocks) return { layout: 'blocks', long, wide, blocks };
+  if (!s.detected && w) return { layout: 'wide', long, wide, blocks };
+  return { layout: 'long', long, wide, blocks };
 }
 
 export function wideProblems(s: SheetMeta, w: WideConfig) {
@@ -647,14 +688,84 @@ function WideMapping({ sheet, config, onChange }: { sheet: SheetMeta; config: Wi
       </fieldset>
       <p className="text-xs text-slate-500">
         Object cells use letters such as CRED, CRUD, R, "R E", plus VA and MA for View All and Modify All. Field cells use R or RE/RW (or Read, Edit). Other
-        matrices use Yes/No, TRUE/FALSE, or x/blank. A blank cell means no access is expected.
+        matrices use Y/N, Yes/No, TRUE/FALSE, or x/blank in the spelling the column already uses. A blank cell means no access is expected.
       </p>
     </div>
   );
 }
 
+export function blockProblems(s: SheetMeta, b: BlockConfig) {
+  if (!s.blocks) return ['No row of C, R, U, D column headings was found'];
+  if (!b.subjectType) return ['Choose what the subject names are'];
+  if (b.subjectRow >= s.blocks.headingRow) {
+    return [`Row ${b.subjectRow} is not above the C, R, U, D headings (row ${s.blocks.headingRow})`];
+  }
+  if (s.blocks.labelRows.length && !s.blocks.labelRows.some((l) => l.row === b.subjectRow)) {
+    return [`Row ${b.subjectRow} has no subject names above the column blocks`];
+  }
+  return [];
+}
+
+function BlockMapping({ sheet, config, onChange }: { sheet: SheetMeta; config: BlockConfig; onChange: (c: BlockConfig) => void }) {
+  const rows = sheet.blocks?.labelRows ?? [];
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-slate-600">
+        Object level access matrix
+        {sheet.blocks ? `: ${sheet.blocks.blockCount} subject block(s), headings on row ${sheet.blocks.headingRow}` : ''}. C / R / U / D cells keep
+        the column's spelling (Y/N, Yes/No, TRUE/FALSE).
+      </p>
+      <div className="grid gap-3 md:grid-cols-2">
+        <label className="text-sm">
+          Each block is a
+          <select
+            aria-label={`Block subject type for ${sheet.name}`}
+            className={SELECT}
+            value={config.subjectType}
+            onChange={(e) => onChange({ ...config, subjectType: e.target.value as BlockSubjectType })}
+          >
+            {BLOCK_SUBJECT_TYPES.map((id) => (
+              <option key={id} value={id}>
+                {BLOCK_SUBJECT_LABEL[id]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-sm">
+          Subject names are on row
+          <select
+            aria-label={`Block subject row for ${sheet.name}`}
+            className={SELECT}
+            value={String(config.subjectRow)}
+            onChange={(e) => onChange({ ...config, subjectRow: Number(e.target.value) })}
+          >
+            {(rows.length ? rows : [{ row: config.subjectRow, label: '', sample: [] as string[] }]).map((l) => (
+              <option key={l.row} value={l.row}>
+                Row {l.row}
+                {l.label ? `: ${l.label}` : ''}
+                {l.sample?.length ? ` (${l.sample.slice(0, 3).join(', ')})` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          aria-label={`Add missing rows for ${sheet.name}`}
+          checked={config.addMissingRows}
+          onChange={(e) => onChange({ ...config, addMissingRows: e.target.checked })}
+        />
+        Add a row for objects the org grants that this tab does not list
+      </label>
+    </div>
+  );
+}
+
 function tabProblems(s: SheetMeta, t: TabConfig) {
-  return t.layout === 'wide' ? wideProblems(s, t.wide) : configProblems(s, t.long);
+  if (t.layout === 'wide') return wideProblems(s, t.wide);
+  if (t.layout === 'blocks') return blockProblems(s, t.blocks);
+  return configProblems(s, t.long);
 }
 
 function LinkWizard({ onDone }: { onDone: () => void }) {
@@ -696,7 +807,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
     setPreview(p);
     const t = p.sheets.map(initialTab);
     setTabs(t);
-    setInclude(p.sheets.map((s, i) => Boolean(s.detected) || (t[i].layout === 'wide' && Boolean(s.wide))));
+    setInclude(p.sheets.map((s) => sheetMappable(s)));
     setName((n) => n || p.title.replace(/\.(xlsx|csv)$/i, ''));
   };
   const fromUrl = useMutation({ mutationFn: () => api<Preview>('/api/matrix/preview', { method: 'POST', body: JSON.stringify({ url }) }), onSuccess: take });
@@ -755,6 +866,17 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
                 subjectColumns: t.wide.subjectColumns.length ? t.wide.subjectColumns : [s.headers[s.headers.length - 1]],
               };
             }
+            if (t.layout === 'blocks') {
+              return {
+                layout: 'blocks',
+                sheetName: s.name,
+                include: include[i],
+                subjectType: t.blocks.subjectType || 'profile',
+                subjectRow: t.blocks.subjectRow,
+                addMissingRows: t.blocks.addMissingRows,
+                rowMap: {},
+              };
+            }
             return {
               layout: 'long',
               sheetName: s.name,
@@ -810,57 +932,99 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
         </div>
         <ErrorBanner error={(fromUrl.error ?? fromFile.error) as Error | null} />
         {preview ? (
-          <p className="text-sm text-slate-700">
-            {SOURCE_LABEL[preview.sourceKind]}: <strong>{preview.title}</strong>, {preview.sheets.length} tab(s).{' '}
-            {preview.sourceKind.startsWith('upload')
-              ? 'Each sync overwrites the stored file in place: original tabs keep their layout, changed cells turn sky blue, and new org rows are appended. A dated copy is also saved to download (charts and pivot tables may not carry over).'
-              : 'Each sync adds new tabs to this file (updated cells in sky blue); existing tabs are never changed.'}
-          </p>
+          <div className="space-y-1 text-sm text-slate-700">
+            <p>
+              {SOURCE_LABEL[preview.sourceKind]}: <strong>{preview.title}</strong>
+              {' · '}
+              {preview.sheets.length} tab{preview.sheets.length === 1 ? '' : 's'} in this file
+            </p>
+            <p className="text-xs text-slate-500">
+              {preview.sourceKind.startsWith('upload')
+                ? 'Checked tabs are updated in place (sky blue for changes; new org rows appended). A dated copy is saved to download.'
+                : 'Each sync adds new tabs (sky blue for changes). Existing tabs in the live file are not edited.'}
+            </p>
+            {preview.sourceKind === 'upload_csv' ? (
+              <WarningBanner message="This is a CSV, so only one tab is in the file. Upload the original .xlsx workbook to see and update every sheet." />
+            ) : null}
+          </div>
         ) : null}
       </section>
 
       {preview ? (
         <>
           <section className="space-y-3">
-            <h3 className="text-sm font-semibold">2. Map the tabs</h3>
-            {preview.sheets.map((s, i) => {
-              const t = tabs[i];
-              const setTab = (next: TabConfig) => setTabs((cur) => cur.map((x, j) => (j === i ? next : x)));
-              return (
-                <SheetCard
-                  key={s.name}
-                  sheet={s}
-                  include={include[i]}
-                  onInclude={(v) => setInclude((cur) => cur.map((x, j) => (j === i ? v : x)))}
-                  problems={problems[i] ?? []}
-                  badge={
-                    s.detected || s.wide ? (
-                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-800 ring-1 ring-blue-200">
-                        Detected: {s.detected ? s.detected.accessTypeLabel : `${accessTypeDef(s.wide!.accessType)?.label} matrix`}
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold">2. Choose tabs to update</h3>
+              <Button variant="ghost" onClick={() => setInclude((cur) => preview.sheets.map((s, i) => sheetMappable(s) || cur[i]))}>
+                Select all mappable tabs
+              </Button>
+              <Button variant="ghost" onClick={() => setInclude(preview.sheets.map(() => false))}>
+                Select none
+              </Button>
+              <span className="text-xs text-slate-500">
+                {include.filter(Boolean).length} of {preview.sheets.length} selected
+              </span>
+            </div>
+            <p className="text-xs text-slate-500">Check any tab to include it. Mapping opens under the row. Unrecognized tabs stay off until you map them.</p>
+            <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
+              {preview.sheets.map((s, i) => {
+                const t = tabs[i];
+                if (!t) return null;
+                const setTab = (next: TabConfig) => setTabs((cur) => cur.map((x, j) => (j === i ? next : x)));
+                const on = include[i];
+                const kind = tabKind(s);
+                return (
+                  <div key={`${s.name}-${i}`} className={on ? 'bg-slate-50/80' : 'bg-white'}>
+                    <div className="flex flex-wrap items-center gap-3 px-3 py-2">
+                      <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          aria-label={`Check sheet ${s.name}`}
+                          checked={on}
+                          onChange={(e) => setInclude((cur) => cur.map((x, j) => (j === i ? e.target.checked : x)))}
+                        />
+                        <span className="truncate font-medium">{s.name}</span>
+                      </label>
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${sheetMappable(s) ? 'bg-blue-50 text-blue-800 ring-blue-200' : 'bg-slate-100 text-slate-600 ring-slate-200'}`}>
+                        {kind}
                       </span>
-                    ) : undefined
-                  }
-                >
-                  <label className="block text-sm">
-                    Layout
-                    <select
-                      aria-label={`Layout for ${s.name}`}
-                      className={`${SELECT} max-w-md`}
-                      value={t.layout}
-                      onChange={(e) => setTab({ ...t, layout: e.target.value as TabConfig['layout'] })}
-                    >
-                      <option value="long">List: one row per subject and item</option>
-                      <option value="wide">Matrix: one row per item, one column per subject</option>
-                    </select>
-                  </label>
-                  {t.layout === 'wide' ? (
-                    <WideMapping sheet={s} config={t.wide} onChange={(wide) => setTab({ ...t, wide })} />
-                  ) : (
-                    <LongMapping sheet={s} config={{ ...t.long, include: include[i] }} onChange={(long) => setTab({ ...t, long })} />
-                  )}
-                </SheetCard>
-              );
-            })}
+                      <span className="text-xs text-slate-500">{s.rowCount.toLocaleString()} rows</span>
+                    </div>
+                    {on ? (
+                      <div className="space-y-3 border-t border-slate-200 px-3 py-3">
+                        <label className="block text-sm">
+                          Layout
+                          <select
+                            aria-label={`Layout for ${s.name}`}
+                            className={`${SELECT} max-w-md`}
+                            value={t.layout}
+                            onChange={(e) => setTab({ ...t, layout: e.target.value as TabConfig['layout'] })}
+                          >
+                            <option value="long">List: one row per subject and item</option>
+                            <option value="wide">Matrix: one row per item, one column per subject</option>
+                            <option value="blocks">Object level access: C / R / U / D blocks per subject</option>
+                          </select>
+                        </label>
+                        {t.layout === 'wide' ? (
+                          <WideMapping sheet={s} config={t.wide} onChange={(wide) => setTab({ ...t, wide })} />
+                        ) : t.layout === 'blocks' ? (
+                          <BlockMapping sheet={s} config={t.blocks} onChange={(blocks) => setTab({ ...t, blocks })} />
+                        ) : (
+                          <LongMapping sheet={s} config={{ ...t.long, include: on }} onChange={(long) => setTab({ ...t, long })} />
+                        )}
+                        <ProblemList problems={problems[i] ?? []} />
+                        <details className="text-xs">
+                          <summary className="cursor-pointer text-slate-600">Preview first rows</summary>
+                          <div className="mt-2">
+                            <Table headers={s.headers.length ? s.headers : ['(empty tab)']} rows={s.sample.map((r) => r.map((c) => c || '—'))} />
+                          </div>
+                        </details>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
           </section>
 
           <section className="space-y-2">

@@ -27,6 +27,10 @@ function parsedTabs(read: SourceRead) {
   return read.tabs.map((t) => sheetFromGrid(t.name, t.grid)).filter((s): s is ParsedSheet => Boolean(s));
 }
 
+function emptySheet(name: string): ParsedSheet {
+  return { name, headers: [], rows: [] };
+}
+
 function blockMeta(grid: string[][]) {
   const t = detectBlocks(grid);
   if (!t) return null;
@@ -43,17 +47,17 @@ function blockMeta(grid: string[][]) {
 }
 
 function sheetMeta(read: SourceRead) {
-  const raw = new Map(read.tabs.map((t) => [t.name, t.grid]));
-  return parsedTabs(read).map((s) => {
-    const blocks = blockMeta(raw.get(s.name) ?? []);
-    const detected = blocks ? null : detectLayout(s.headers, s.name);
+  return read.tabs.map((t) => {
+    const s = sheetFromGrid(t.name, t.grid) ?? emptySheet(t.name);
+    const blocks = blockMeta(t.grid);
+    const detected = blocks ? null : s.headers.length ? detectLayout(s.headers, s.name) : null;
     return {
-      name: s.name,
+      name: t.name,
       headers: s.headers,
       rowCount: s.rows.length,
       sample: s.rows.slice(0, 5).map((r) => r.cells),
       detected,
-      wide: detected || blocks ? null : detectWide(s),
+      wide: detected || blocks || !s.headers.length ? null : detectWide(s),
       blocks,
     };
   });

@@ -84,7 +84,7 @@ describe('Validate Against Sheet', () => {
 
     const file = new File(['Who,Object,Read\nField Tech,Account,TRUE'], 'expected.csv', { type: 'text/csv' });
     fireEvent.change(await screen.findByLabelText('Upload sheet'), { target: { files: [file] } });
-    await screen.findByText(/Layout not recognized/);
+    await screen.findByText(/This tab will not be updated until it is mapped/);
     const upload = calls.find((c) => c.url.startsWith('/api/validations/upload'))!;
     expect(upload.url).toContain('runId=run_1');
     expect(new Headers(upload.init?.headers).get('x-spi-filename')).toBe('expected.csv');

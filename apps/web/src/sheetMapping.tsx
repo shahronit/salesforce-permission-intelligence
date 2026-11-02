@@ -4,7 +4,23 @@ import { Card, Table } from './components';
 
 export type Detected = { accessType: string; accessTypeLabel: string; subjectType: SubjectType | 'column' | null; mapping: Record<string, string> };
 export type WideDetected = { accessType: string; itemColumn: string; objectColumn?: string; subjectColumns: string[] };
-export type SheetMeta = { name: string; headers: string[]; rowCount: number; sample: string[][]; detected: Detected | null; wide?: WideDetected | null };
+export type BlockDetected = {
+  headingRow: number;
+  blockCount: number;
+  hasApiColumn: boolean;
+  labelRows: Array<{ row: number; label: string; subjectType: string | null; sample: string[] }>;
+  suggestion: { subjectRow: number; subjectType: string } | null;
+  items: Array<{ name: string; api: string }>;
+};
+export type SheetMeta = {
+  name: string;
+  headers: string[];
+  rowCount: number;
+  sample: string[][];
+  detected: Detected | null;
+  wide?: WideDetected | null;
+  blocks?: BlockDetected | null;
+};
 export type SheetConfig = { include: boolean; accessType: string; subjectType: SubjectType | 'column' | ''; mapping: Record<string, string> };
 
 export const SELECT = 'mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-sm';
@@ -134,7 +150,7 @@ export function SheetCard({
           (sheet.detected ? (
             <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-800 ring-1 ring-blue-200">Detected: {sheet.detected.accessTypeLabel}</span>
           ) : (
-            <span className="text-xs text-slate-500">Layout not recognized. Map the columns to include it.</span>
+            <span className="text-xs text-slate-500">This tab will not be updated until it is mapped.</span>
           ))}
       </div>
       {include ? (

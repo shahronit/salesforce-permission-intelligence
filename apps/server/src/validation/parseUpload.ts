@@ -68,47 +68,132 @@ function parseCsv(buf: Buffer, name: string): ParsedSheet[] {
   return sheet ? [sheet] : [];
 }
 
+const MAX_SHEET_COLS = 512;
+
 function cellText(cell: ExcelJS.Cell): string {
-  const v = cell.value as unknown;
-  if (v == null) return '';
-  if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-  if (typeof v === 'object' && v !== null && 'result' in v) {
-    const r = (v as { result?: unknown }).result;
-    return typeof r === 'boolean' ? (r ? 'TRUE' : 'FALSE') : clean(r);
+  try {
+    const v = cell.value as unknown;
+    if (v == null) return '';
+    if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+    if (typeof v === 'object' && v !== null && 'result' in v) {
+      const r = (v as { result?: unknown }).result;
+      return typeof r === 'boolean' ? (r ? 'TRUE' : 'FALSE') : clean(r);
+    }
+    if (typeof v === 'object' && v !== null && 'richText' in v) {
+      return clean(((v as { richText?: Array<{ text?: string }> }).richText ?? []).map((p) => p.text ?? '').join(''));
+    }
+    if (typeof v === 'object' && v !== null && 'text' in v) return clean((v as { text?: unknown }).text);
+    return clean(cell.text);
+  } catch {
+    return '';
   }
-  return clean(cell.text);
+}
+
+function decodeXml(s: string) {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+/** Sheet names in workbook order from xl/workbook.xml, so tabs ExcelJS skipped still get listed. */
+async function zipSheetNames(buf: Buffer): Promise<string[]> {
+  try {
+    const { default: JSZip } = await import('jszip');
+    const zip = await JSZip.loadAsync(buf);
+    const xml = await zip.file('xl/workbook.xml')?.async('string');
+    if (!xml) return [];
+    const names: string[] = [];
+    const tags = xml.match(/<sheet\b[^>]*\/?>/gi) ?? [];
+    for (const tag of tags) {
+      const m = /\sname="([^"]*)"/.exec(tag) ?? /\sname='([^']*)'/.exec(tag);
+      if (m) names.push(decodeXml(m[1]));
+    }
+    return names;
+  } catch {
+    return [];
+  }
 }
 
 async function loadWorkbook(buf: Buffer) {
   const wb = new ExcelJS.Workbook();
   try {
-    await wb.xlsx.load(buf as unknown as ArrayBuffer);
+    await wb.xlsx.load(buf as unknown as ArrayBuffer, { ignoreNodes: ['drawing', 'legacyDrawing'] });
   } catch {
-    fail('The Excel file could not be read. Save it as .xlsx (Excel Workbook) and try again.');
+    try {
+      await wb.xlsx.load(buf as unknown as ArrayBuffer);
+    } catch {
+      fail('The Excel file could not be read. Save it as .xlsx (Excel Workbook) and try again.');
+    }
   }
   return wb;
 }
 
+function allWorksheets(wb: ExcelJS.Workbook, zipNames: string[]) {
+  const seen = new Set<string>();
+  const out: ExcelJS.Worksheet[] = [];
+  for (const ws of wb.worksheets) {
+    if (!ws || seen.has(ws.name)) continue;
+    seen.add(ws.name);
+    out.push(ws);
+  }
+  for (const name of zipNames) {
+    if (seen.has(name)) continue;
+    const ws = wb.getWorksheet(name);
+    if (ws && !seen.has(ws.name)) {
+      seen.add(ws.name);
+      out.push(ws);
+    }
+  }
+  return { sheets: out, missing: zipNames.filter((n) => !seen.has(n)) };
+}
+
 function worksheetRows(ws: ExcelJS.Worksheet) {
-  const raw: Array<{ n: number; cells: string[] }> = [];
-  ws.eachRow({ includeEmpty: false }, (row, n) => {
+  const byRow = new Map<number, string[]>();
+  ws.eachRow({ includeEmpty: true }, (row, n) => {
     const cells: string[] = [];
     row.eachCell({ includeEmpty: true }, (cell, col) => {
+      if (col > MAX_SHEET_COLS) return;
       cells[col - 1] = cellText(cell);
     });
-    raw.push({ n, cells: Array.from(cells, (c) => c ?? '') });
+    byRow.set(n, Array.from(cells, (c) => c ?? ''));
   });
+  const dim = ws.dimensions as { bottom?: number; right?: number } | undefined;
+  let maxRow = Math.max(0, ...byRow.keys(), ws.rowCount || 0, ws.actualRowCount || 0, Number(dim?.bottom) || 0);
+  maxRow = Math.min(maxRow, MAX_UPLOAD_ROWS);
+  if (byRow.size === 0 && maxRow > 0) {
+    const lastCol = Math.min(Math.max(ws.columnCount || 0, ws.actualColumnCount || 0, Number(dim?.right) || 1), MAX_SHEET_COLS);
+    for (let n = 1; n <= maxRow; n++) {
+      const cells: string[] = [];
+      const row = ws.getRow(n);
+      for (let c = 1; c <= lastCol; c++) cells[c - 1] = cellText(row.getCell(c));
+      if (cells.some(Boolean)) byRow.set(n, cells);
+    }
+    maxRow = Math.max(0, ...byRow.keys());
+  }
+  const raw: Array<{ n: number; cells: string[] }> = [];
+  for (let n = 1; n <= maxRow; n++) raw.push({ n, cells: byRow.get(n) ?? [] });
   return raw;
+}
+
+function gridFromRows(raw: Array<{ n: number; cells: string[] }>) {
+  const grid: string[][] = [];
+  for (const { n, cells } of raw) grid[n - 1] = cells;
+  return Array.from(grid, (r) => r ?? []);
 }
 
 async function parseXlsx(buf: Buffer): Promise<ParsedSheet[]> {
   const wb = await loadWorkbook(buf);
+  const zipNames = await zipSheetNames(buf);
+  const { sheets } = allWorksheets(wb, zipNames);
   const out: ParsedSheet[] = [];
   let total = 0;
-  for (const ws of wb.worksheets) {
+  for (const ws of sheets) {
     const raw = worksheetRows(ws);
     total += raw.length;
-    if (total > MAX_UPLOAD_ROWS + wb.worksheets.length) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
+    if (total > MAX_UPLOAD_ROWS + Math.max(sheets.length, 1)) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
     const sheet = toSheet(ws.name, raw);
     if (sheet) out.push(sheet);
   }
@@ -121,14 +206,17 @@ export async function readRawTabs(buf: Buffer, filename: string): Promise<Array<
   const ext = path.extname(filename).toLowerCase();
   if (ext === '.csv' || ext === '.txt') return [{ name: path.basename(filename, ext) || 'Sheet1', grid: csvRecords(buf) }];
   const wb = await loadWorkbook(buf);
+  const zipNames = await zipSheetNames(buf);
+  const { sheets, missing } = allWorksheets(wb, zipNames);
   let total = 0;
-  return wb.worksheets.map((ws) => {
-    const grid: string[][] = [];
-    for (const { n, cells } of worksheetRows(ws)) grid[n - 1] = cells;
+  const tabs = sheets.map((ws) => {
+    const grid = gridFromRows(worksheetRows(ws));
     total += grid.length;
-    if (total > MAX_UPLOAD_ROWS + wb.worksheets.length) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
-    return { name: ws.name, grid: Array.from(grid, (r) => r ?? []) };
+    if (total > MAX_UPLOAD_ROWS + Math.max(sheets.length, 1)) fail(`The file has more than ${MAX_UPLOAD_ROWS.toLocaleString()} rows.`);
+    return { name: ws.name, grid };
   });
+  for (const name of missing) tabs.push({ name, grid: [] });
+  return tabs;
 }
 
 function checkFile(buf: Buffer, filename: string) {

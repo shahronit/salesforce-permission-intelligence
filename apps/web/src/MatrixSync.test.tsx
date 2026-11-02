@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import MatrixSync, { wideProblems } from './pages/MatrixSync';
+import MatrixSync, { blockProblems, sheetMappable, wideProblems } from './pages/MatrixSync';
 
 const INTEGRATIONS = {
   jira: { configured: false, lastPoll: null },
@@ -32,8 +32,61 @@ const MATRIX_TAB = {
 
 const PREVIEW = { sourceKind: 'upload_xlsx', sourceRef: 'upl_1', title: 'Sales matrix.xlsx', sheets: [MATRIX_TAB] };
 
+const READ_ME = { name: 'Read Me', headers: ['Notes'], rowCount: 1, sample: [['Security matrix notes']], detected: null };
+
+const BLOCK_TAB = {
+  name: 'Object Level Access',
+  headers: ['Object', 'C', 'R', 'U', 'D'],
+  rowCount: 8,
+  sample: [['Account', 'Y', 'Y', 'Y', 'N']],
+  detected: null,
+  wide: null,
+  blocks: {
+    headingRow: 4,
+    blockCount: 2,
+    hasApiColumn: true,
+    labelRows: [
+      { row: 1, label: 'Persona', subjectType: 'persona', sample: ['Sales Rep'] },
+      { row: 2, label: 'Profile', subjectType: 'profile', sample: ['Sales User'] },
+    ],
+    suggestion: { subjectRow: 1, subjectType: 'persona' },
+    items: [{ name: 'Account', api: 'Account' }],
+  },
+};
+
 function json(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
+function stubMatrixFetch(preview: unknown, extra?: (url: string, init?: RequestInit) => Response | void) {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      const extraRes = extra?.(url, init);
+      if (extraRes) return extraRes;
+      if (url === '/api/integrations') return json(INTEGRATIONS);
+      if (url.startsWith('/api/integrations/google/gcloud')) return json(GCLOUD);
+      if (url === '/api/matrix/links') return json(init?.method === 'POST' ? { id: 'mxl_1' } : []);
+      if (url.startsWith('/api/matrix/syncs')) return json([]);
+      if (url === '/api/environments') return json([{ id: 'env_1', alias: 'uat', label: 'Sandbox', org_name: 'Acme UAT' }]);
+      if (url === '/api/runs') return json([]);
+      if (url === '/api/matrix/preview/upload') return json(preview);
+      return json({});
+    }),
+  );
+  return calls;
+}
+
+function renderMatrix() {
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/matrix']}>
+        <MatrixSync />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
 }
 
 describe('Security Matrix Sync', () => {
@@ -50,6 +103,19 @@ describe('Security Matrix Sync', () => {
     expect(wideProblems(MATRIX_TAB, { ...base, subjectColumns: ['Object'] })).toContain('The item and object columns cannot also be subject columns');
     expect(wideProblems(MATRIX_TAB, { ...base, accessType: 'assignments', subjectType: 'profile' })).toEqual([expect.stringMatching(/cannot be checked for a profile$/)]);
     expect(wideProblems(MATRIX_TAB, { ...base, itemColumn: 'Gone' })).toContain('Column "Gone" is not in the sheet');
+  });
+
+  it('treats detected list, wide, and object-level block tabs as mappable', () => {
+    expect(sheetMappable(MATRIX_TAB)).toBe(true);
+    expect(sheetMappable(BLOCK_TAB)).toBe(true);
+    expect(sheetMappable(READ_ME)).toBe(false);
+    expect(blockProblems(BLOCK_TAB, { subjectType: 'persona', subjectRow: 1, addMissingRows: true })).toEqual([]);
+    expect(blockProblems(READ_ME, { subjectType: 'profile', subjectRow: 1, addMissingRows: true })).toEqual([
+      'No row of C, R, U, D column headings was found',
+    ]);
+    expect(blockProblems(BLOCK_TAB, { subjectType: 'persona', subjectRow: 4, addMissingRows: true })).toContain(
+      'Row 4 is not above the C, R, U, D headings (row 4)',
+    );
   });
 
   it('signs in to Google through gcloud and shows who is signed in', async () => {
@@ -140,7 +206,7 @@ describe('Security Matrix Sync', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
     const file = new File(['x'], 'Sales matrix.xlsx');
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [file] } });
-    await screen.findByText('Detected: Object permissions matrix');
+    await screen.findByText('Object permissions matrix');
     expect((screen.getByLabelText('Layout for Object Matrix') as HTMLSelectElement).value).toBe('wide');
     expect((screen.getByLabelText('Link name') as HTMLInputElement).value).toBe('Sales matrix');
     expect((screen.getByLabelText('Trigger status') as HTMLInputElement).value).toBe('Ready for QA');
@@ -178,6 +244,66 @@ describe('Security Matrix Sync', () => {
     });
   });
 
+  it('selects every mappable tab and leaves unrecognized tabs off until mapped', async () => {
+    stubMatrixFetch({ ...PREVIEW, title: 'Sales matrix.xlsx', sheets: [MATRIX_TAB, READ_ME] });
+    renderMatrix();
+    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'Sales matrix.xlsx')] } });
+    await screen.findByText('Object permissions matrix');
+    expect((screen.getByLabelText('Check sheet Object Matrix') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Check sheet Read Me') as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText('Not mapped yet')).toBeTruthy();
+    expect(screen.getByText(/1 of 2 selected/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select none' }));
+    expect((screen.getByLabelText('Check sheet Object Matrix') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select all mappable tabs' }));
+    expect((screen.getByLabelText('Check sheet Object Matrix') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Check sheet Read Me') as HTMLInputElement).checked).toBe(false);
+
+    fireEvent.click(screen.getByLabelText('Check sheet Read Me'));
+    expect((screen.getByLabelText('Check sheet Read Me') as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByLabelText('Layout for Read Me')).toBeTruthy();
+  });
+
+  it('warns that a CSV is a single tab', async () => {
+    stubMatrixFetch({ sourceKind: 'upload_csv', sourceRef: 'upl_csv', title: 'CRM Grooming.xlsx - Object Level Access.csv', sheets: [MATRIX_TAB] });
+    renderMatrix();
+    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'CRM Grooming.xlsx - Object Level Access.csv')] } });
+    expect(await screen.findByText(/CSV, so only one tab is in the file/)).toBeTruthy();
+  });
+
+  it('includes a detected object-level access tab as blocks and saves Y/N column mapping', async () => {
+    const calls = stubMatrixFetch({ sourceKind: 'upload_xlsx', sourceRef: 'upl_2', title: 'grooming.xlsx', sheets: [BLOCK_TAB] });
+    renderMatrix();
+    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'grooming.xlsx')] } });
+    await screen.findByText('Object level access');
+    expect((screen.getByLabelText('Layout for Object Level Access') as HTMLSelectElement).value).toBe('blocks');
+    expect((screen.getByLabelText('Block subject type for Object Level Access') as HTMLSelectElement).value).toBe('persona');
+    expect(screen.getByText(/Y\/N, Yes\/No, TRUE\/FALSE/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByLabelText('Org connection').querySelectorAll('option')).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText('Org connection'), { target: { value: 'env_1' } });
+    expect((screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save link' }));
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/matrix/links' && c.init?.method === 'POST')).toBe(true));
+    const body = JSON.parse(String(calls.find((c) => c.url === '/api/matrix/links' && c.init?.method === 'POST')!.init?.body));
+    expect(body.sheets).toEqual([
+      {
+        layout: 'blocks',
+        sheetName: 'Object Level Access',
+        include: true,
+        subjectType: 'persona',
+        subjectRow: 1,
+        addMissingRows: true,
+        rowMap: {},
+      },
+    ]);
+  });
+
   it('warns when the chosen org does not match the sheet and still allows saving', async () => {
     vi.stubGlobal(
       'fetch',
@@ -204,7 +330,7 @@ describe('Security Matrix Sync', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'Sales matrix.xlsx')] } });
-    await screen.findByText('Detected: Object permissions matrix');
+    await screen.findByText('Object permissions matrix');
     fireEvent.change(screen.getByLabelText('Matrix subject type for Object Matrix'), { target: { value: 'permission_set' } });
     fireEvent.click(screen.getByLabelText('Subject column Sales_Base'));
     await waitFor(() => expect(screen.getByLabelText('Org connection').querySelectorAll('option')).toHaveLength(2));
