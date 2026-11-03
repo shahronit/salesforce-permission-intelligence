@@ -37,7 +37,7 @@ export default function Environments() {
     queryKey: ['connect-job', jobId],
     queryFn: () => api<ConnectJob>(`/api/environments/connect/${jobId}`),
     enabled: Boolean(jobId),
-    refetchInterval: (q) => (q.state.data?.status === 'running' ? 2000 : false),
+    refetchInterval: (q) => (q.state.data?.status === 'running' ? 400 : false),
   });
 
   useEffect(() => {
@@ -48,37 +48,15 @@ export default function Environments() {
   }, [job.data?.status, qc]);
 
   const connect = useMutation({
-    mutationFn: async () => {
-      const known = (cli.data ?? []).find(
-        (o: { alias?: string; username?: string }) => o.alias === alias || o.username === alias,
-      );
-      if (known) {
-        const saved = await api<{ identity: { name: string; orgId: string }; classified: string; warning?: string | null }>(
-          '/api/environments/import',
-          {
-            method: 'POST',
-            body: JSON.stringify({ alias: known.alias ?? known.username, label }),
-          },
-        );
-        return { mode: 'import' as const, saved };
-      }
-      const job = await api<ConnectJob>('/api/environments/connect', {
+    mutationFn: async () =>
+      api<ConnectJob>('/api/environments/connect', {
         method: 'POST',
         body: JSON.stringify({ alias, label, loginUrl: loginUrl || undefined }),
-      });
-      return { mode: 'login' as const, job };
-    },
-    onSuccess: (res) => {
+      }),
+    onSuccess: (job) => {
       setError(null);
-      if (res.mode === 'login') {
-        setNotice(null);
-        setJobId(res.job.id);
-        return;
-      }
-      setNotice(`Connected ${res.saved.identity.name} (${res.saved.classified}).`);
-      void qc.invalidateQueries({ queryKey: ['envs'] });
-      void qc.invalidateQueries({ queryKey: ['cli'] });
-      setJobId(null);
+      setNotice(null);
+      setJobId(job.id);
     },
     onError: (e: Error) => setError(e.message),
   });
@@ -144,7 +122,7 @@ export default function Environments() {
           />
           <div className="mt-3">
             <Button disabled={!alias || connect.isPending || job.data?.status === 'running'} onClick={() => connect.mutate()}>
-              {connect.isPending || job.data?.status === 'running' ? 'Waiting for Salesforce login…' : 'Connect with Salesforce'}
+              {connect.isPending || job.data?.status === 'running' ? 'Opening Salesforce login…' : 'Connect with Salesforce'}
             </Button>
           </div>
           {job.data ? (
@@ -155,12 +133,12 @@ export default function Environments() {
               </div>
               <p className="mt-2 whitespace-pre-wrap break-all text-slate-700">{job.data.message}</p>
               {job.data.verificationUrl ? (
-                <p className="mt-2">
-                  <a className="text-sky-700 underline" href={job.data.verificationUrl} target="_blank" rel="noreferrer">
+                <div className="mt-2">
+                  <Button onClick={() => window.open(job.data.verificationUrl!, '_blank', 'noopener,noreferrer')}>
                     Open Salesforce login
-                  </a>
+                  </Button>
                   {job.data.userCode ? <span className="mt-1 block font-medium">Code: {job.data.userCode}</span> : null}
-                </p>
+                </div>
               ) : null}
               {job.data.orgId ? (
                 <p className="mt-1 text-xs text-slate-500">

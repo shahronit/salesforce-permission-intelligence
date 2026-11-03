@@ -8,6 +8,7 @@
     "apps/*"
   ],
   "scripts": {
+    "setup": "node scripts/setup.mjs",
     "dev": "concurrently -k -n server,web -c blue,green \"npm run dev -w @spi/server\" \"npm run dev -w @spi/web\"",
     "build": "npm run build -w @spi/web",
     "start": "npm run start -w @spi/server",
@@ -16,6 +17,9 @@
     "test:e2e": "npm run build && playwright test",
     "verify:live": "npm run verify:live -w @spi/server --",
     "seed:demo": "npm run seed:demo -w @spi/server --"
+  },
+  "dependencies": {
+    "@salesforce/cli": "2.152.14"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",

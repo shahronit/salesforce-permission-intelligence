@@ -1,38 +1,57 @@
 # Salesforce Permission Intelligence Agent
 
-Local, single-operator web application for read-only Salesforce permission audits. It verifies organization identity, extracts permission metadata, proposes business personas, assesses effective access with explicit limitations, compares environments, and generates Excel, CSV, and ZIP reports.
+Local, single-operator web app for read-only Salesforce permission audits. It verifies the org, pulls permission metadata, checks or updates a spreadsheet, compares orgs, and downloads Excel, CSV, and ZIP files.
 
-The application never creates, updates, assigns, or deletes Salesforce permissions or metadata.
+The app never creates, updates, assigns, or deletes Salesforce permissions or metadata.
 
 ## Requirements
 
-- Node.js 20.11 or later
-- Salesforce CLI (`sf`) authenticated to the orgs you want to audit
+- Node.js 20.11 or later (22.14 is what Render uses; see `.nvmrc`)
 - Optional: Salesforce DX MCP (`@salesforce/mcp@0.30.15`) for org checks and smaller SOQL queries
 
-## Quick start
+You do **not** need a global Salesforce CLI. `npm run setup` installs the CLI with the rest of the app from `package-lock.json`.
+
+On Windows, if `better-sqlite3` fails to install, install the Visual Studio C++ build tools and run `npm run setup` again.
+
+## Clone and run
 
 ```bash
-npm install
+git clone https://github.com/shahronit/salesforce-permission-intelligence.git
+cd salesforce-permission-intelligence
+npm run setup
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. The API listens on http://127.0.0.1:4317.
+`npm run setup` runs `npm ci` from the lockfile so every workspace package, Salesforce CLI, and native modules such as `better-sqlite3` match what this repo expects.
 
-1. Open **Connect Salesforce**.
-2. Add your CLI alias (for example `tnsiSandbox`). The intended label is only a hint.
-3. Click **Connect with Salesforce**. The app queries `Organization` and classifies Production vs Sandbox from `IsSandbox`.
-4. Open **Pull permissions** and start a read-only pull.
+Then open http://localhost:5173. The API listens on http://127.0.0.1:4317.
 
 There is no SPI operator password for local use. Salesforce login is the real sign-in. To lock a hosted site, set `SPI_OPERATOR_PASSWORD` (at least 8 characters).
 
-To authenticate Production:
+## Connect Salesforce
 
-```bash
-sf org login web -a tnsiProd
-```
+1. Open **Connect Salesforce**.
+2. Enter an alias (for example `tnsiSandbox`) and whether you mean Production or Sandbox. That label is only a hint; the app classifies the org from `Organization.IsSandbox`.
+3. Click **Connect with Salesforce**. The Salesforce login page should open in your browser right away. If it does not, click **Open Salesforce login**.
+4. Sign in with a read-only user when you can. Finish in the browser, then return here.
+5. Open **Pull permissions** and start a read-only pull.
 
-Then add `tnsiProd` as an environment and test it. Do not treat an alias named Production as proof of a production org.
+Already signed in with Salesforce CLI on this machine? Use **Connect this org** in the list of CLI orgs instead of starting a new login.
+
+Do not treat an alias named Production as proof of a production org.
+
+## What the tabs do
+
+Follow the sidebar in order:
+
+1. **Home** — start here
+2. **Connect Salesforce** — sign in to an org (read-only)
+3. **Pull permissions** — choose who and what to include, then pull a snapshot
+4. **Results** — open files from a finished pull
+5. **Check a spreadsheet** — upload expected access; Match / Unmatch / Missing
+6. **Update your matrix** — fill unmatched cells in the same Excel or CSV (sky blue in Excel)
+
+Salesforce is never changed.
 
 ## Architecture
 
@@ -44,6 +63,8 @@ Salesforce access goes through `ReadOnlySalesforceGateway`:
 
 - **MCP** (`@salesforce/mcp@0.30.15`) for `list_all_orgs`, `get_username`, `run_soql_query`, and `retrieve_metadata` when those tools are available
 - **Direct APIs** via `@salesforce/core` for Bulk API 2.0 (`FieldPermissions`, `SetupEntityAccess`), Tooling API (OWD), and Metadata API (record types, sharing rules, restriction rules)
+
+Org login uses the Salesforce web OAuth flow in this app (not a slow CLI boot). The bundled CLI is still used for hosted device login and as a fallback.
 
 Every extracted row stores `source_channel` and `extraction_status`. Missing data is never written as `FALSE`.
 
@@ -61,6 +82,7 @@ Every extracted row stores `source_channel` and `extraction_status`. Missing dat
 
 | Command | Purpose |
 |---|---|
+| `npm run setup` | Install every locked dependency, including Salesforce CLI |
 | `npm run dev` | Vite UI + API with live reload |
 | `npm run build` / `npm start` | Production build served by Fastify |
 | `npm test` | Unit and integration tests (fixture Salesforce gateway) |
@@ -79,7 +101,7 @@ SQLite and generated reports are written to `data/` (gitignored). Interrupted ru
 
 ## Deploy on Render
 
-`render.yaml` defines one Node web service and a 1 GB persistent disk mounted at `/var/data`. The disk keeps the SQLite database, reports, and Salesforce CLI auth files. The service plan is Starter because the free plan has no disk and sleeps after inactivity.
+`render.yaml` defines one Node web service and a 1 GB persistent disk mounted at `/var/data`. The disk keeps the SQLite database, reports, and Salesforce auth files. The service plan is Starter because the free plan has no disk and sleeps after inactivity.
 
 1. Push this repo to GitHub.
 2. In Render, choose **New** → **Blueprint** and select the repo.
@@ -87,4 +109,4 @@ SQLite and generated reports are written to `data/` (gitignored). Interrupted ru
 4. Open the service URL, then use **Connect Salesforce**. Render has no desktop, so the page shows a device-login link and code. Complete that login in your own browser.
 5. Change `region` in `render.yaml` before the first deploy if Oregon is the wrong location. Region cannot be changed later.
 
-The build installs Salesforce CLI into `.sf-cli` (not committed). Auth files are linked from the persistent disk, with `SFDX_USE_GENERIC_UNIX_KEYCHAIN=true` so Linux does not look for a desktop keychain.
+The build runs `npm ci`, which installs Salesforce CLI from this repo’s lockfile. Auth files are linked from the persistent disk, with `SFDX_USE_GENERIC_UNIX_KEYCHAIN=true` so Linux does not look for a desktop keychain.

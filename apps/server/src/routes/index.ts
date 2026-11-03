@@ -76,7 +76,7 @@ export function registerRoutes(app: FastifyInstance) {
     const body = req.body as { alias?: string; label?: string; loginUrl?: string };
     if (!body?.alias) return reply.code(400).send({ error: 'alias is required' });
     try {
-      return startWebLogin({
+      return await startWebLogin({
         alias: body.alias,
         label: body.label ?? 'Sandbox',
         loginUrl: body.loginUrl,

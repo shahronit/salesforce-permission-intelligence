@@ -10,7 +10,7 @@ if [ -n "${HOME:-}" ]; then
   ln -s "$DATA_ROOT/sf-home/.sfdx" "$HOME/.sfdx"
 fi
 
-export PATH="$PWD/.sf-cli/node_modules/.bin:$PATH"
+export PATH="$PWD/node_modules/.bin:$PWD/.sf-cli/node_modules/.bin:$PATH"
 export SFDX_USE_GENERIC_UNIX_KEYCHAIN=true
 export SF_USE_GENERIC_UNIX_KEYCHAIN=true
 export SPI_HOST="${SPI_HOST:-0.0.0.0}"

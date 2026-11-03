@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { WebOAuthServer } from '@salesforce/core';
 import { config } from '../config.js';
 import { getDb, nowIso, newId } from '../db/client.js';
 import { audit } from '../auth.js';
@@ -24,6 +25,14 @@ export type ConnectJob = {
 
 const jobs = new Map<string, ConnectJob>();
 
+const CLI_ENV = {
+  SF_SKIP_NEW_VERSION_CHECK: 'true',
+  SF_DISABLE_TELEMETRY: 'true',
+  SF_AUTOUPDATE_DISABLE: 'true',
+  SF_HIDE_RELEASE_NOTES: 'true',
+  OCLIF_DISABLE_CLIENT_UPDATE: 'true',
+};
+
 export function buildLoginArgs(alias: string, instanceUrl: string, headless: boolean) {
   const args = ['org', 'login', 'web', '--alias', alias, '--instance-url', instanceUrl];
   if (headless) args.push('--device-code');
@@ -33,10 +42,19 @@ export function buildLoginArgs(alias: string, instanceUrl: string, headless: boo
 export function salesforceCliCommand(repoRoot: string) {
   const bin = process.platform === 'win32' ? 'sf.cmd' : 'sf';
   const candidates = [
-    path.join(repoRoot, '.sf-cli', 'node_modules', '.bin', bin),
     path.join(repoRoot, 'node_modules', '.bin', bin),
+    path.join(repoRoot, '.sf-cli', 'node_modules', '.bin', bin),
   ];
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? bin;
+}
+
+export function salesforceCliLaunch(repoRoot: string) {
+  const runJs = [
+    path.join(repoRoot, 'node_modules', '@salesforce', 'cli', 'bin', 'run.js'),
+    path.join(repoRoot, '.sf-cli', 'node_modules', '@salesforce', 'cli', 'bin', 'run.js'),
+  ].find((candidate) => fs.existsSync(candidate));
+  if (runJs) return { command: process.execPath, prefix: [runJs], shell: false };
+  return { command: salesforceCliCommand(repoRoot), prefix: [] as string[], shell: process.platform === 'win32' };
 }
 
 export function parseDeviceLogin(output: string) {
@@ -55,11 +73,21 @@ export function defaultLoginUrl(label: string, custom?: string) {
   return 'https://test.salesforce.com';
 }
 
+export function openBrowser(url: string) {
+  const child =
+    process.platform === 'win32'
+      ? spawn('cmd', ['/c', 'start', '', url], { stdio: 'ignore', windowsHide: true, detached: true })
+      : process.platform === 'darwin'
+        ? spawn('open', [url], { stdio: 'ignore', detached: true })
+        : spawn('xdg-open', [url], { stdio: 'ignore', detached: true });
+  child.unref();
+}
+
 export function getConnectJob(id: string) {
   return jobs.get(id) ?? null;
 }
 
-export function startWebLogin(input: { alias: string; label: string; loginUrl?: string }): ConnectJob {
+export async function startWebLogin(input: { alias: string; label: string; loginUrl?: string }): Promise<ConnectJob> {
   const alias = input.alias.trim();
   if (!/^[A-Za-z0-9._-]{1,80}$/.test(alias)) {
     throw Object.assign(new Error('Alias may contain letters, numbers, dots, underscores, and hyphens only'), { statusCode: 400 });
@@ -72,7 +100,7 @@ export function startWebLogin(input: { alias: string; label: string; loginUrl?: 
     label,
     instanceUrl,
     status: 'running',
-    message: 'A Salesforce login window should open in your browser. Complete sign-in, then return here.',
+    message: 'Opening Salesforce login…',
     environmentId: null,
     orgName: null,
     orgId: null,
@@ -91,22 +119,54 @@ export function startWebLogin(input: { alias: string; label: string; loginUrl?: 
 
   if (config.headless) {
     job.message = 'Waiting for the Salesforce device login link. Open it in your browser and enter the code.';
+    startCliLogin(job);
+    return job;
   }
-  const child = spawn(
-    salesforceCliCommand(config.repoRoot),
-    buildLoginArgs(alias, instanceUrl, config.headless),
-    {
-      shell: process.platform === 'win32',
-      windowsHide: !config.headless,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: process.env,
-    },
-  );
+
+  try {
+    await startCoreWebLogin(job);
+  } catch (err) {
+    job.message = `Direct login did not start (${err instanceof Error ? err.message : String(err)}). Trying Salesforce CLI…`;
+    startCliLogin(job);
+  }
+  return job;
+}
+
+async function startCoreWebLogin(job: ConnectJob) {
+  const oauthServer = await WebOAuthServer.create({ oauthConfig: { loginUrl: job.instanceUrl } });
+  await oauthServer.start();
+  const authUrl = oauthServer.getAuthorizationUrl();
+  job.verificationUrl = authUrl;
+  job.message = 'Salesforce login is opening in your browser. Finish sign-in, then return here. If nothing opens, use Open Salesforce login.';
+  openBrowser(authUrl);
+  void oauthServer
+    .authorizeAndSave()
+    .then(async (authInfo) => {
+      await authInfo.handleAliasAndDefaultSettings({ alias: job.alias, setDefault: false, setDefaultDevHub: false });
+      await completeVerified(job);
+    })
+    .catch((err: unknown) => {
+      job.status = 'failed';
+      job.message = err instanceof Error ? err.message : String(err);
+    });
+}
+
+function startCliLogin(job: ConnectJob) {
+  const launch = salesforceCliLaunch(config.repoRoot);
+  const child = spawn(launch.command, [...launch.prefix, ...buildLoginArgs(job.alias, job.instanceUrl, config.headless)], {
+    shell: launch.shell,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ...CLI_ENV },
+  });
   let output = '';
   const capture = (chunk: unknown) => {
     output += String(chunk);
     const parsed = parseDeviceLogin(output);
-    if (parsed.verificationUrl) job.verificationUrl = parsed.verificationUrl;
+    if (parsed.verificationUrl) {
+      job.verificationUrl = parsed.verificationUrl;
+      if (!config.headless) openBrowser(parsed.verificationUrl);
+    }
     if (parsed.userCode) job.userCode = parsed.userCode;
     const redacted = redact(output);
     if (redacted) job.message = redacted;
@@ -115,7 +175,7 @@ export function startWebLogin(input: { alias: string; label: string; loginUrl?: 
   child.stderr?.on('data', capture);
   child.on('error', (err) => {
     job.status = 'failed';
-    job.message = `Could not start Salesforce CLI: ${err.message}`;
+    job.message = `Could not start Salesforce CLI: ${err.message}. Run npm run setup so the CLI is installed with the app.`;
   });
   child.on('close', (code) => {
     void (async () => {
@@ -124,22 +184,25 @@ export function startWebLogin(input: { alias: string; label: string; loginUrl?: 
         job.message = redact(output) || `Salesforce CLI login exited with code ${code}`;
         return;
       }
-      try {
-        const saved = await saveVerifiedEnvironment(alias, label);
-        job.status = 'succeeded';
-        job.message = `Connected ${saved.identity.name} (${saved.classified}).`;
-        job.environmentId = saved.id;
-        job.orgName = saved.identity.name;
-        job.orgId = saved.identity.orgId;
-        job.classified = saved.classified;
-        if (saved.warning) job.message += ` ${saved.warning}`;
-      } catch (err) {
-        job.status = 'failed';
-        job.message = err instanceof Error ? err.message : String(err);
-      }
+      await completeVerified(job);
     })();
   });
-  return job;
+}
+
+async function completeVerified(job: ConnectJob) {
+  try {
+    const saved = await saveVerifiedEnvironment(job.alias, job.label);
+    job.status = 'succeeded';
+    job.message = `Connected ${saved.identity.name} (${saved.classified}).`;
+    job.environmentId = saved.id;
+    job.orgName = saved.identity.name;
+    job.orgId = saved.identity.orgId;
+    job.classified = saved.classified;
+    if (saved.warning) job.message += ` ${saved.warning}`;
+  } catch (err) {
+    job.status = 'failed';
+    job.message = err instanceof Error ? err.message : String(err);
+  }
 }
 
 async function finishFixture(job: ConnectJob) {
