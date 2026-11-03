@@ -3,7 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ACCESS_TYPES, SUBJECT_TYPES, VALIDATION_RESULTS, accessTypeDef, personaNameFromRun, personaScopeMessage, type SubjectType } from '@spi/shared';
 import { api, apiUpload } from '../api';
-import { Button, Card, ErrorBanner, PageHeader, Table } from '../components';
+import { Table2 } from 'lucide-react';
+import { Button, Card, ErrorBanner, IconBadge, PageHeader, Table } from '../components';
 import { LongMapping, SELECT, SheetCard, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
 import { DownloadLink } from './RunFiles';
 
@@ -366,8 +367,13 @@ export default function Validate() {
   return (
     <>
       <PageHeader
-        title="Validate Against Sheet"
-        subtitle="Upload a CSV or Excel sheet of the access you expect for users, profiles, permission sets, or personas, and check it against what was extracted from the org. Optional, and read-only: nothing is changed in Salesforce."
+        title="Check a spreadsheet"
+        subtitle="Upload the access you expect. We’ll mark Match, Unmatch, and Missing. Salesforce is never changed."
+        icon={
+          <IconBadge tone="sky">
+            <Table2 className="h-5 w-5" />
+          </IconBadge>
+        }
       />
       <Card className="space-y-2">
         <h2 className="text-lg font-semibold">Step 1. Choose the run to check</h2>

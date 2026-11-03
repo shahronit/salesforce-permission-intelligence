@@ -167,17 +167,19 @@ export const RESULT_TABS = [
   { id: 'files', label: 'Files and Downloads' },
 ] as const;
 
+export const NAV_GROUPS = ['Start', 'Pull', 'Check', 'More'] as const;
+
 export const NAV_ITEMS = [
-  { id: 'home', to: '/', label: 'Home' },
-  { id: 'new', to: '/extract', label: 'New Extraction' },
-  { id: 'results', to: '/results', label: 'Results' },
-  { id: 'schedules', to: '/schedules', label: 'Scheduled Runs' },
-  { id: 'environments', to: '/environments', label: 'Environment Settings' },
-  { id: 'personas', to: '/personas', label: 'Persona Management' },
-  { id: 'comparisons', to: '/comparisons', label: 'Org Audit and Comparison' },
-  { id: 'validate', to: '/validate', label: 'Validate Against Sheet' },
-  { id: 'matrix', to: '/matrix', label: 'Security Matrix Sync' },
-  { id: 'dictionary', to: '/dictionary', label: 'Data Dictionary' },
-  { id: 'audit', to: '/audit', label: 'Audit History' },
-  { id: 'settings', to: '/settings', label: 'Settings' },
+  { id: 'home', to: '/', label: 'Home', group: 'Start' },
+  { id: 'environments', to: '/environments', label: 'Connect Salesforce', group: 'Start' },
+  { id: 'new', to: '/extract', label: 'Pull permissions', group: 'Pull' },
+  { id: 'results', to: '/results', label: 'Results', group: 'Pull' },
+  { id: 'schedules', to: '/schedules', label: 'Auto-runs', group: 'Pull' },
+  { id: 'validate', to: '/validate', label: 'Check a spreadsheet', group: 'Check' },
+  { id: 'matrix', to: '/matrix', label: 'Update your matrix', group: 'Check' },
+  { id: 'personas', to: '/personas', label: 'Job roles', group: 'Check' },
+  { id: 'comparisons', to: '/comparisons', label: 'Compare two orgs', group: 'Check' },
+  { id: 'dictionary', to: '/dictionary', label: 'Column guide', group: 'More' },
+  { id: 'audit', to: '/audit', label: 'Activity log', group: 'More' },
+  { id: 'settings', to: '/settings', label: 'Settings', group: 'More' },
 ] as const;

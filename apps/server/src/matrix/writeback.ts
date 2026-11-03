@@ -90,7 +90,12 @@ function setCell(b: Builder, r: number, c: number, value: string, kind: FillKind
   b.fills.push({ r, c, kind });
 }
 
-function applyLong(b: Builder, sheet: ParsedSheet, cfg: ValidationSheetConfig & { layout?: 'long' }, rows: ResultRow[]) {
+/** Old saved mappings have no flag; treat that as add extra rows. New links send the flag explicitly. */
+function wantMissingRows(cfg: { addMissingRows?: boolean }) {
+  return typeof cfg.addMissingRows === 'boolean' ? cfg.addMissingRows : true;
+}
+
+function applyLong(b: Builder, sheet: ParsedSheet, cfg: ValidationSheetConfig & { layout?: 'long'; addMissingRows?: boolean }, rows: ResultRow[]) {
   const def = accessTypeDef(cfg.accessType)!;
   const col = (field: string) => (cfg.mapping[field] ? sheet.headers.indexOf(cfg.mapping[field]) : -1);
   const flagFields = def.fields.filter((f) => f.kind === 'flag' && col(f.id) >= 0);
@@ -149,7 +154,8 @@ function applyLong(b: Builder, sheet: ParsedSheet, cfg: ValidationSheetConfig & 
       continue;
     }
 
-    // Access the org grants that the tab does not list: append a row.
+    // Access the org grants that the tab does not list: append a row when asked.
+    if (!wantMissingRows(cfg)) continue;
     const r = b.grid.length;
     const out: string[] = [];
     const subjectCol = col('subject');
@@ -220,6 +226,7 @@ function applyWide(b: Builder, sheet: ParsedSheet, cfg: WideSheetConfig, rows: R
       b.log.push([b.tab, 'Added', row.subject ?? '', row.item ?? '', sheet.headers[c], '', '', row.result, row.explanation ?? '']);
       continue;
     }
+    if (!wantMissingRows(cfg)) continue;
     const itemField = WIDE_SPEC[type].item;
     const full = data.parts?.[itemField] ?? row.item ?? '';
     const obj = data.parts?.object ?? '';
@@ -259,9 +266,10 @@ function applyBlocks(b: Builder, outcome: BlockOutcome) {
 }
 
 /**
- * Builds the new tabs: each checked tab as an exact copy of the original (same rows and formatting), with
- * cells that differ from the org updated and highlighted in sky blue, and extra org rows appended. Plus one
- * change log tab. Unchecked cells are left as they were on the copy.
+ * Builds the updated tabs: each checked tab as an exact copy of the original (same rows and formatting), with
+ * cells that differ from the org updated and highlighted in sky blue. Extra org rows are appended only when
+ * the mapping asks for them. A change log tab is added for live Google/SharePoint files, not for uploads
+ * (those stay an exact copy of the source file).
  */
 export function buildUpdate(input: {
   tabs: Array<{ raw: RawTab; parsed: ParsedSheet; cfg: MatrixSheetConfig }>;
@@ -271,10 +279,10 @@ export function buildUpdate(input: {
   /** Comparisons for object level access matrix tabs, by tab name. */
   blocks?: Map<string, BlockOutcome>;
   inPlace?: boolean;
+  includeChangeLog?: boolean;
 }): UpdatePlan {
   const titles = [...input.existingTitles];
   const date = new Date(input.meta.transitionedAt).toISOString().slice(0, 10);
-  const note = noteLine(input.meta);
   const writes: TabWrite[] = [];
   const log: string[][] = [];
   const totals = { changed: 0, added: 0, unchecked: 0 };
@@ -308,12 +316,16 @@ export function buildUpdate(input: {
     totals.unchecked += b.counts.unchecked;
   }
 
-  const logTitle = uniqueTabTitle(
-    input.meta.ticketKey.trim() ? `Change log ${input.meta.ticketKey}` : `Change log ${date}`,
-    titles,
-  );
-  const summary = `${totals.changed} cell(s) changed, ${totals.added} added from the org, ${totals.unchecked} not checked.`;
-  const logGrid = [[note], [summary], LOG_HEADERS, ...(log.length ? log : [['', '', '', '', '', '', '', 'Match', 'The org matches the sheet. Nothing changed.']])];
-  writes.push({ title: logTitle, sourceTab: null, rowOffset: 0, sourceRowCount: 0, grid: logGrid, fills: [{ r: 0, c: 0, kind: 'note' }], boldRows: [0, 2] });
+  const includeChangeLog = input.includeChangeLog ?? !inPlace;
+  if (includeChangeLog) {
+    const note = noteLine(input.meta);
+    const logTitle = uniqueTabTitle(
+      input.meta.ticketKey.trim() ? `Change log ${input.meta.ticketKey}` : `Change log ${date}`,
+      titles,
+    );
+    const summary = `${totals.changed} cell(s) changed, ${totals.added} added from the org, ${totals.unchecked} not checked.`;
+    const logGrid = [[note], [summary], LOG_HEADERS, ...(log.length ? log : [['', '', '', '', '', '', '', 'Match', 'The org matches the sheet. Nothing changed.']])];
+    writes.push({ title: logTitle, sourceTab: null, rowOffset: 0, sourceRowCount: 0, grid: logGrid, fills: [{ r: 0, c: 0, kind: 'note' }], boldRows: [0, 2] });
+  }
   return { writes, ...totals };
 }

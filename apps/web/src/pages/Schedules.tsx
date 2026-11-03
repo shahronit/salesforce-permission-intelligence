@@ -34,8 +34,8 @@ export default function Schedules() {
   return (
     <>
       <PageHeader
-        title="Scheduled Runs"
-        subtitle="Schedules run only while this local application is running. Missed windows are not backfilled automatically."
+        title="Auto-runs"
+        subtitle="These run only while this app is open. Missed times are not filled in later."
       />
       <Card className="mb-4 grid gap-3 md:grid-cols-4">
         <input className="rounded-md border border-slate-300 px-3 py-2 text-sm" value={name} onChange={(e) => setName(e.target.value)} />

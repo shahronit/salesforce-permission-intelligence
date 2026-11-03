@@ -1,6 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { NAV_ITEMS } from '@spi/shared';
+import { NAV_GROUPS, NAV_ITEMS } from '@spi/shared';
+import {
+  BookOpen,
+  Clock,
+  FolderOpen,
+  GitCompare,
+  Home as HomeIcon,
+  Plug,
+  ScrollText,
+  Settings as SettingsIcon,
+  Sparkles,
+  Table2,
+  Users,
+  Download,
+} from 'lucide-react';
 import { api, refreshSession, setCsrf } from './api';
 import { Button, ErrorBanner } from './components';
 import Home from './pages/Home';
@@ -19,10 +33,33 @@ import Dictionary from './pages/Dictionary';
 import Audit from './pages/Audit';
 import Settings from './pages/Settings';
 
+const NAV_ICONS: Record<string, ComponentType<{ className?: string }>> = {
+  home: HomeIcon,
+  environments: Plug,
+  new: Download,
+  results: FolderOpen,
+  schedules: Clock,
+  validate: Table2,
+  matrix: Sparkles,
+  personas: Users,
+  comparisons: GitCompare,
+  dictionary: BookOpen,
+  audit: ScrollText,
+  settings: SettingsIcon,
+};
+
+type AuthStatus = {
+  passwordRequired: boolean;
+  setupRequired: boolean;
+  authenticated: boolean;
+  csrfToken?: string;
+};
+
 export default function App() {
   const [ready, setReady] = useState(false);
   const [authed, setAuthed] = useState(false);
   const [setup, setSetup] = useState(false);
+  const [passwordRequired, setPasswordRequired] = useState(false);
   const [fixture, setFixture] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [bootNonce, setBootNonce] = useState(0);
@@ -31,11 +68,13 @@ export default function App() {
     let cancelled = false;
     const boot = async () => {
       try {
-        const status = await api<{ setupRequired: boolean }>('/api/auth/status');
+        const status = await api<AuthStatus>('/api/auth/status');
         if (cancelled) return;
+        setPasswordRequired(Boolean(status.passwordRequired));
         setSetup(status.setupRequired);
+        if (status.csrfToken) setCsrf(status.csrfToken);
         setApiError(null);
-        const ok = await refreshSession();
+        const ok = status.authenticated || (await refreshSession());
         if (cancelled) return;
         setAuthed(ok);
         try {
@@ -69,21 +108,19 @@ export default function App() {
 
   if (!ready) {
     return (
-      <div className="flex min-h-full items-center justify-center bg-slate-50 p-8">
-        <div className="text-center">
-          <div className="text-sm font-semibold text-slate-900">Salesforce Permission Intelligence</div>
-          <p className="mt-2 text-sm text-slate-600">Connecting to the local API…</p>
-        </div>
-      </div>
+      <BootScreen>
+        <div className="text-sm font-extrabold text-indigo-950">Permission Intelligence</div>
+        <p className="mt-2 text-sm font-medium text-indigo-800/70">Waking up the playground…</p>
+      </BootScreen>
     );
   }
   if (apiError) {
     return (
-      <div className="flex min-h-full items-center justify-center bg-slate-50 p-6">
-        <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-          <h1 className="text-lg font-semibold text-slate-900">API is not running</h1>
-          <p className="mt-2 text-sm text-slate-600">{apiError}</p>
-          <p className="mt-2 text-sm text-slate-600">This page retries automatically. You can also retry now.</p>
+      <BootScreen>
+        <div className="relative z-10 w-full max-w-lg rounded-3xl border border-white/80 bg-white/85 p-6 shadow-xl">
+          <h1 className="text-lg font-extrabold text-indigo-950">API is not running</h1>
+          <p className="mt-2 text-sm text-indigo-800/80">{apiError}</p>
+          <p className="mt-2 text-sm text-indigo-800/80">This page retries automatically. You can also retry now.</p>
           <div className="mt-4">
             <Button
               onClick={() => {
@@ -96,55 +133,89 @@ export default function App() {
             </Button>
           </div>
         </div>
-      </div>
+      </BootScreen>
     );
   }
   if (!authed) {
-    return <Login setup={setup} onDone={() => { setAuthed(true); setSetup(false); }} />;
+    return (
+      <Login
+        setup={setup}
+        onDone={() => {
+          setAuthed(true);
+          setSetup(false);
+        }}
+      />
+    );
   }
 
   return (
-    <div className="flex min-h-full">
-      <aside className="hidden w-64 shrink-0 flex-col bg-slate-900 text-slate-100 md:flex">
-        <div className="border-b border-slate-800 px-5 py-4">
-          <div className="text-xs uppercase tracking-wider text-slate-400">Salesforce</div>
-          <div className="text-sm font-semibold">Permission Intelligence</div>
+    <div className="relative flex min-h-full">
+      <FunBlobs />
+      <aside className="relative z-10 hidden w-72 shrink-0 flex-col bg-indigo-950 text-white md:flex">
+        <div className="border-b border-white/10 px-5 py-5">
+          <div className="flex items-center gap-3">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-fuchsia-400 to-sky-400 text-indigo-950 shadow-lg">
+              <Sparkles className="h-6 w-6" />
+            </span>
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-widest text-sky-300">Salesforce</div>
+              <div className="text-base font-extrabold leading-tight">Permission Intelligence</div>
+            </div>
+          </div>
         </div>
-        <nav className="flex-1 space-y-0.5 p-3">
-          {NAV_ITEMS.map((item) => (
-            <NavLink
-              key={item.id}
-              to={item.to}
-              end={item.to === '/'}
-              className={({ isActive }) =>
-                `block rounded-md px-3 py-2 text-sm ${isActive ? 'bg-blue-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`
-              }
-            >
-              {item.label}
-            </NavLink>
+        <nav className="flex-1 space-y-4 overflow-auto p-3">
+          {NAV_GROUPS.map((group) => (
+            <div key={group}>
+              <div className="px-3 pb-1 text-[11px] font-extrabold uppercase tracking-widest text-fuchsia-300">{group}</div>
+              {NAV_ITEMS.filter((item) => item.group === group).map((item, i) => {
+                const Icon = NAV_ICONS[item.id];
+                return (
+                  <NavLink
+                    key={item.id}
+                    to={item.to}
+                    end={item.to === '/'}
+                    style={{ animationDelay: `${i * 40}ms` }}
+                    className={({ isActive }) =>
+                      `spi-nav-item spi-pop mt-0.5 flex items-center gap-2 rounded-2xl px-3 py-2 text-sm font-bold ${
+                        isActive ? 'bg-gradient-to-r from-fuchsia-500 to-indigo-500 text-white shadow-lg' : 'text-indigo-100 hover:bg-white/10'
+                      }`
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {Icon ? <Icon className={`h-4 w-4 ${isActive ? 'spi-active-dot' : ''}`} /> : null}
+                        <span>{item.label}</span>
+                      </>
+                    )}
+                  </NavLink>
+                );
+              })}
+            </div>
           ))}
         </nav>
       </aside>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between border-b border-white/60 bg-white/70 px-4 py-3 backdrop-blur-md">
           <div>
-            <div className="text-sm font-semibold text-slate-900">Permission Intelligence Agent</div>
-            <div className="text-xs text-slate-500">Read-only audit · local operator</div>
+            <div className="text-sm font-extrabold text-indigo-950">Start here, then follow the list</div>
+            <div className="text-xs font-medium text-indigo-700/70">Read-only · never changes Salesforce</div>
           </div>
           <div className="flex items-center gap-3 text-sm">
             {fixture ? (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">Test Fixture</span>
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-extrabold text-amber-800">Test Fixture</span>
             ) : null}
             <HelpLink />
-            <button
-              className="text-slate-600 hover:text-slate-900"
-              onClick={async () => {
-                await api('/api/auth/logout', { method: 'POST' });
-                window.location.reload();
-              }}
-            >
-              Sign out
-            </button>
+            {passwordRequired ? (
+              <button
+                className="font-bold text-indigo-700 hover:text-fuchsia-600"
+                onClick={async () => {
+                  await api('/api/auth/logout', { method: 'POST' });
+                  window.location.reload();
+                }}
+              >
+                Sign out
+              </button>
+            ) : null}
           </div>
         </header>
         <MobileNav />
@@ -172,11 +243,39 @@ export default function App() {
   );
 }
 
+function FunBlobs() {
+  return (
+    <div className="spi-blobs" aria-hidden="true">
+      <div className="spi-blob spi-blob-indigo" />
+      <div className="spi-blob spi-blob-magenta" />
+      <div className="spi-blob spi-blob-sky" />
+      <div className="spi-blob spi-blob-lime" />
+    </div>
+  );
+}
+
+function BootScreen({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="relative flex min-h-full items-center justify-center p-8">
+      <FunBlobs />
+      <div className="relative z-10 text-center">{children}</div>
+    </div>
+  );
+}
+
 function MobileNav() {
   return (
-    <nav className="flex gap-2 overflow-auto border-b border-slate-200 bg-white px-3 py-2 md:hidden">
+    <nav className="relative z-10 flex gap-2 overflow-auto border-b border-white/60 bg-white/80 px-3 py-2 md:hidden">
       {NAV_ITEMS.map((item) => (
-        <NavLink key={item.id} to={item.to} className="whitespace-nowrap rounded-md px-2 py-1 text-xs text-slate-700">
+        <NavLink
+          key={item.id}
+          to={item.to}
+          className={({ isActive }) =>
+            `whitespace-nowrap rounded-full px-3 py-1 text-xs font-extrabold ${
+              isActive ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-800'
+            }`
+          }
+        >
           {item.label}
         </NavLink>
       ))}
@@ -188,20 +287,19 @@ function HelpLink() {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button className="text-slate-600 hover:text-slate-900" onClick={() => setOpen(true)}>
+      <button className="font-extrabold text-indigo-700 hover:text-fuchsia-600" onClick={() => setOpen(true)}>
         Help
       </button>
       {open ? (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setOpen(false)}>
-          <div className="max-w-lg rounded-lg bg-white p-5 text-sm text-slate-700" onClick={(e) => e.stopPropagation()}>
-            <h2 className="text-lg font-semibold text-slate-900">Using this agent</h2>
-            <ol className="mt-3 list-decimal space-y-2 pl-5">
-              <li>Open Environment Settings and connect a Salesforce org with browser login, or import an existing CLI alias.</li>
-              <li>Review proposed personas before treating them as approved business definitions.</li>
-              <li>Start an extraction. Progress is live; you can leave the page without losing the run.</li>
-              <li>Download workbooks only after files are marked verified.</li>
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-indigo-950/40 p-4" onClick={() => setOpen(false)}>
+          <div className="max-w-lg rounded-3xl bg-white p-6 text-sm text-indigo-900 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <h2 className="text-lg font-extrabold text-indigo-950">How to use this</h2>
+            <ol className="mt-3 list-decimal space-y-2 pl-5 font-medium">
+              <li>Connect Salesforce and sign in. This app only reads.</li>
+              <li>Pull permissions for the users, profiles, or job roles you care about.</li>
+              <li>Check a spreadsheet, or update your matrix in the same file.</li>
+              <li>Download files after the run is marked verified. Salesforce is never changed.</li>
             </ol>
-            <p className="mt-3">All Salesforce operations are read-only. The Salesforce DX MCP server reaches end of life on 2 November 2026.</p>
             <div className="mt-4 text-right">
               <Button onClick={() => setOpen(false)}>Close</Button>
             </div>
@@ -220,9 +318,10 @@ function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   const nav = useNavigate();
 
   return (
-    <div className="flex min-h-full items-center justify-center bg-slate-100 p-4">
+    <div className="relative flex min-h-full items-center justify-center p-4">
+      <FunBlobs />
       <form
-        className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-sm"
+        className="relative z-10 w-full max-w-md rounded-3xl border border-white/80 bg-white/90 p-6 shadow-xl"
         onSubmit={async (e) => {
           e.preventDefault();
           setError(null);
@@ -238,25 +337,37 @@ function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           }
         }}
       >
-        <h1 className="text-xl font-semibold">{setup ? 'Create local operator password' : 'Sign in'}</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Sign in with the operator password. Salesforce access stays read-only.
+        <h1 className="text-xl font-extrabold">{setup ? 'Choose a lock for this site' : 'Unlock this site'}</h1>
+        <p className="mt-2 text-sm font-medium text-indigo-800/70">
+          This lock is only for the hosted site. Salesforce access stays read-only.
         </p>
         <ErrorBanner error={error} />
-        <label className="mt-4 block text-sm font-medium" htmlFor="password">
+        <label className="mt-4 block text-sm font-extrabold" htmlFor="password">
           Password
         </label>
-        <input id="password" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input
+          id="password"
+          className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
         {setup ? (
           <>
-            <label className="mt-3 block text-sm font-medium" htmlFor="confirm">
+            <label className="mt-3 block text-sm font-extrabold" htmlFor="confirm">
               Confirm password
             </label>
-            <input id="confirm" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+            <input
+              id="confirm"
+              className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2"
+              type="password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+            />
           </>
         ) : null}
         <div className="mt-4">
-          <Button type="submit">{setup ? 'Create password' : 'Sign in'}</Button>
+          <Button type="submit">{setup ? 'Save password' : 'Unlock'}</Button>
         </div>
       </form>
     </div>

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
-import { Button, Card, ErrorBanner, PageHeader, StatusBadge, Table } from '../components';
+import { Plug } from 'lucide-react';
+import { Button, Card, ErrorBanner, IconBadge, PageHeader, StatusBadge, Table } from '../components';
 
 type ConnectJob = {
   id: string;
@@ -87,22 +88,27 @@ export default function Environments() {
   return (
     <>
       <PageHeader
-        title="Environment Settings"
+        title="Connect Salesforce"
         subtitle={
           headless
-            ? 'Connect Salesforce with a device login. Open the link shown here, enter the code, and tokens stay in the Salesforce CLI on this server.'
-            : 'Connect Salesforce with a browser login. Tokens stay in Salesforce CLI and are never shown in this app. Organization type is verified from Organization.IsSandbox.'
+            ? 'Open the link, enter the code, and sign in. This app only reads. It never changes your org.'
+            : 'Sign in to Salesforce in the browser. This app only reads. It never changes your org.'
+        }
+        icon={
+          <IconBadge>
+            <Plug className="h-5 w-5" />
+          </IconBadge>
         }
       />
       <ErrorBanner error={error} />
       {notice ? <div className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</div> : null}
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
-          <h2 className="font-semibold">Connect a new Salesforce org</h2>
-          <p className="mt-1 text-sm text-slate-600">
+          <h2 className="font-extrabold">Add an org</h2>
+          <p className="mt-1 text-sm text-indigo-800/70">
             {headless
-              ? 'This shows a Salesforce device-login link and code. Sign in with a read-only user when possible. The app only runs queries, describes, and metadata retrieves.'
-              : 'This opens the Salesforce login page. Sign in with a read-only user when possible. The app only runs queries, describes, and metadata retrieves.'}
+              ? 'You will get a Salesforce login link and code. Use a read-only user when you can.'
+              : 'This opens the Salesforce login page. Use a read-only user when you can.'}
           </p>
           <label className="mt-3 block text-sm" htmlFor="alias">
             CLI alias
@@ -226,7 +232,7 @@ export default function Environments() {
                 }
               }}
             >
-              Test Connection
+              Check this org
             </Button>,
           ])}
         />

@@ -9,19 +9,19 @@ export default function Results() {
   if (!q.data?.length) {
     return (
       <>
-        <PageHeader title="Results" subtitle="Searchable extraction history." />
-        <EmptyState title="No results yet" body="Run an extraction to generate workbooks and CSV exports." />
+        <PageHeader title="Results" subtitle="Every pull you have run, ready to open and download." />
+        <EmptyState title="No results yet" body="Pull permissions to get Excel and CSV files." />
       </>
     );
   }
   return (
     <>
-      <PageHeader title="Results" subtitle="Each run is isolated by verified organization ID." />
+      <PageHeader title="Results" subtitle="Each pull belongs to one Salesforce org. Open a row to see files and details." />
       <Table
         headers={['Run', 'Environment', 'Organization', 'Started', 'Status', 'Completeness', 'Warnings', 'Errors']}
         rows={q.data.map((r) => [
           <span key={r.id} className="flex flex-col">
-            <Link className="text-blue-700 hover:underline" to={`/results/${r.id}`}>
+            <Link className="font-bold text-indigo-700 hover:text-fuchsia-600 hover:underline" to={`/results/${r.id}`}>
               {runTitle(r)}
             </Link>
             <span className="font-mono text-xs text-slate-500">{r.id}</span>

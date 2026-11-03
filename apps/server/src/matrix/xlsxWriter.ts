@@ -41,8 +41,8 @@ function applyInPlace(ws: ExcelJS.Worksheet, w: TabWrite) {
 }
 
 /**
- * Uploads: original tabs are edited in place (sky blue) and only missing org rows are appended.
- * Extra tabs (the change log) are still added. Google/SharePoint writers add new tabs instead.
+ * Uploads: original tabs are edited in place (sky blue) and extra org rows are appended when the write includes them.
+ * Writes whose title matches a source tab stay on that tab. Other writes (if any) become new worksheets.
  */
 export async function workbookWithTabs(opts: { original: Buffer | null; csvTab?: RawTab; writes: TabWrite[] }): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();

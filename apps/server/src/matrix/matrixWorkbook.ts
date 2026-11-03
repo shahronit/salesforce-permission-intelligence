@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs';
 import type { BlockSubjectType } from '@spi/shared';
 import { getDb } from '../db/client.js';
 import { AccessModel, cellAccess, matrixRows, OBJECT_FLAGS, type CellAccess, type ResolvedBlockSubject, type Tri } from './accessModel.js';
+import { uniqueTabTitle } from './types.js';
 
 /** Column headings under each subject, in the reference matrix's order. */
 export const BLOCK_HEADINGS = ['C', 'R', 'U', 'D', 'View All', 'Edit All', 'FLS'] as const;
@@ -15,6 +16,13 @@ const FIRST_BLOCK_COL = 3;
 
 export const MATRIX_TABS = ['profiles', 'permission_sets', 'permission_set_groups', 'personas', 'roles'] as const;
 export type MatrixTab = (typeof MATRIX_TABS)[number];
+export const MATRIX_TAB_TITLES: Record<MatrixTab, string> = {
+  profiles: 'Profiles',
+  permission_sets: 'Permission Sets',
+  permission_set_groups: 'Permission Set Groups',
+  personas: 'Personas',
+  roles: 'Roles',
+};
 
 type Subject = { name: string; description: string | null; detail: string; resolved: ResolvedBlockSubject };
 type TabSpec = { tab: MatrixTab; title: string; subjectLabel: string; detailLabel: string; type: BlockSubjectType; subjects: Subject[]; skipped: string[] };
@@ -285,6 +293,50 @@ function writeRoleHierarchy(ws: ExcelJS.Worksheet, runId: string) {
   return roles.length;
 }
 
+function emptyTabMessage(spec: TabSpec) {
+  return spec.tab === 'personas'
+    ? 'No personas found for this run. Add personas and map them to profiles or permission sets under Persona Management, then download again.'
+    : `No ${spec.title.toLowerCase()} with object access were found in this run.`;
+}
+
+function writeSpecSheet(wb: ExcelJS.Workbook, model: AccessModel, spec: TabSpec) {
+  const title = uniqueTabTitle(spec.title, wb.worksheets.map((w) => w.name));
+  const ws = wb.addWorksheet(title);
+  if (!spec.subjects.length) ws.getCell(SUBJECT_ROW, LABEL_COL).value = emptyTabMessage(spec);
+  else writeBlockTab(ws, model, spec);
+  return title;
+}
+
+/**
+ * Adds selected org-inventory tabs that are not already in the workbook. Does not add every generator tab —
+ * only the ids passed in. Roles also adds Role Hierarchy when that sheet is missing.
+ */
+export function appendOrgTabs(wb: ExcelJS.Workbook, runId: string, include: readonly MatrixTab[]): string[] {
+  const existing = new Set(wb.worksheets.map((w) => w.name.trim().toLowerCase()));
+  const wanted = include.filter((id): id is MatrixTab => (MATRIX_TABS as readonly string[]).includes(id) && !existing.has(MATRIX_TAB_TITLES[id].toLowerCase()));
+  if (!wanted.length) return [];
+  const model = new AccessModel(runId);
+  const added: string[] = [];
+  for (const spec of collectTabs(model, runId, new Set(wanted))) {
+    if (existing.has(spec.title.toLowerCase())) continue;
+    const title = writeSpecSheet(wb, model, spec);
+    existing.add(title.toLowerCase());
+    added.push(title);
+  }
+  if (wanted.includes('roles') && !existing.has('role hierarchy')) {
+    writeRoleHierarchy(wb.addWorksheet('Role Hierarchy'), runId);
+    added.push('Role Hierarchy');
+  }
+  return added;
+}
+
+export async function appendOrgTabsToBuffer(buf: Buffer, runId: string, include: readonly MatrixTab[]): Promise<{ buffer: Buffer; added: string[] }> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf as unknown as ArrayBuffer, { ignoreNodes: ['drawing', 'legacyDrawing', 'vmlDrawing'] });
+  const added = appendOrgTabs(wb, runId, include);
+  return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), added };
+}
+
 /**
  * Builds the security matrix workbook for a completed run: one tab per subject category in the reference
  * block layout, a role hierarchy tab, and an About tab. Read-only: it only reads the run's local rows.
@@ -307,10 +359,7 @@ export async function buildSecurityMatrix(runId: string, include: MatrixTab[] = 
   for (const spec of tabs) {
     const ws = wb.addWorksheet(spec.title);
     if (!spec.subjects.length) {
-      ws.getCell(SUBJECT_ROW, LABEL_COL).value =
-        spec.tab === 'personas'
-          ? 'No personas found for this run. Add personas and map them to profiles or permission sets under Persona Management, then download again.'
-          : `No ${spec.title.toLowerCase()} with object access were found in this run.`;
+      ws.getCell(SUBJECT_ROW, LABEL_COL).value = emptyTabMessage(spec);
       counts.push([spec.title, '0', spec.skipped.length ? `Not shown: ${spec.skipped.join('; ')}` : '']);
       continue;
     }

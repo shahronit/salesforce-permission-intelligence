@@ -232,7 +232,7 @@ export default function RunDetail() {
           ) : null}
         </div>
       )}
-      {tab === 'personas' && <p className="text-sm text-slate-600">Open Persona Management to review Proposed mappings from this run. They are not auto-approved.</p>}
+      {tab === 'personas' && <p className="text-sm text-indigo-800/80">Open Job roles to review Proposed mappings from this run. They are not auto-approved.</p>}
     </>
   );
 }

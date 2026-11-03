@@ -115,7 +115,7 @@ export function filterSubjectsToPersona(
 }
 
 export function personaScopeMessage(persona: string) {
-  return `This extraction is for persona "${persona}". When the workbook lists that persona (as a column, block, or row), only that persona is compared and written back: match leaves the cell, unmatch updates it, and missing access is added as a new row (sky blue). Other personas are left unchanged.`;
+  return `This extraction is for persona "${persona}". When the workbook lists that persona (as a column, block, or row), only that persona is compared and written back: match leaves the cell, unmatch updates it, extra org rows are added only if you chose that option, and changes are marked sky blue. Other personas are left unchanged.`;
 }
 
 export const runNameSchema = z.string().trim().max(120);

@@ -50,6 +50,17 @@ export const microsoftConfigSchema = z.object({
 export const MATRIX_SOURCE_KINDS = ['google', 'sharepoint', 'upload_xlsx', 'upload_csv'] as const;
 export type MatrixSourceKind = (typeof MATRIX_SOURCE_KINDS)[number];
 
+/** Org-inventory tabs the generator can add when the source file does not already have them. */
+export const ORG_MATRIX_TABS = [
+  { id: 'profiles', title: 'Profiles' },
+  { id: 'permission_sets', title: 'Permission Sets' },
+  { id: 'permission_set_groups', title: 'Permission Set Groups' },
+  { id: 'personas', title: 'Personas' },
+  { id: 'roles', title: 'Roles' },
+] as const;
+export type OrgMatrixTabId = (typeof ORG_MATRIX_TABS)[number]['id'];
+export const ORG_MATRIX_TAB_IDS = ORG_MATRIX_TABS.map((t) => t.id) as unknown as [OrgMatrixTabId, ...OrgMatrixTabId[]];
+
 /** Access types that can be laid out as a matrix: one row per item, one column per subject. */
 export const WIDE_ACCESS_TYPES = [
   'object_permissions',
@@ -76,6 +87,8 @@ export const wideSheetSchema = z.object({
   objectColumn: headerName.optional(),
   /** One column per subject; the header is the subject name. */
   subjectColumns: z.array(headerName).min(1).max(300),
+  /** Add rows for items the org grants that the sheet does not list. */
+  addMissingRows: z.boolean().optional(),
 });
 export type WideSheetConfig = z.infer<typeof wideSheetSchema>;
 
@@ -96,11 +109,14 @@ export const blockSheetSchema = z.object({
   /** Row name to "Object" or "Object.RecordTypeDeveloperName"; "" leaves the row unchecked. Other rows are matched automatically. */
   rowMap: z.record(z.string().max(300), z.string().trim().max(300)).default({}),
   /** Add rows for objects the org grants that the sheet does not list. */
-  addMissingRows: z.boolean().default(true),
+  addMissingRows: z.boolean().optional(),
 });
 export type BlockSheetConfig = z.infer<typeof blockSheetSchema>;
 
-export const longSheetSchema = validationSheetSchema.extend({ layout: z.literal('long').default('long') });
+export const longSheetSchema = validationSheetSchema.extend({
+  layout: z.literal('long').default('long'),
+  addMissingRows: z.boolean().optional(),
+});
 export const matrixSheetSchema = z.union([wideSheetSchema, blockSheetSchema, longSheetSchema]);
 export type MatrixSheetConfig = z.infer<typeof matrixSheetSchema>;
 
@@ -118,6 +134,10 @@ export const matrixLinkSchema = z.object({
   /** Limit extraction to objects and fields on this Lightning app's tabs. Combined with a copied run's scope when both are set. */
   app: appScopeSchema.nullable().optional(),
   sheets: z.array(matrixSheetSchema).min(1).max(50),
+  /** Add Extra-in-org rows on mapped tabs. Off by default so the copy stays an exact layout match. */
+  addMissingRows: z.boolean().default(false),
+  /** Org inventory tabs to create when they are not already in the file. Empty means do not add any. */
+  addMissingTabs: z.array(z.enum(ORG_MATRIX_TAB_IDS)).max(5).default([]),
   jiraJql: z.string().trim().max(2000).optional().default(''),
   triggerStatus: z.string().trim().min(1).max(100).default('Ready for QA'),
   /** Jira emails, account IDs, or display names allowed to trigger a sync. Empty means anyone. */

@@ -57,7 +57,7 @@ function json(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 }
 
-describe('Validate Against Sheet', () => {
+describe('Check a spreadsheet', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('requires a mapping before checking, then shows the results', async () => {

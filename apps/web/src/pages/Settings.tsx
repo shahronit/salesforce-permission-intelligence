@@ -6,7 +6,7 @@ export default function Settings() {
   const q = useQuery({ queryKey: ['health'], queryFn: () => api<any>('/api/health') });
   return (
     <>
-      <PageHeader title="Settings" subtitle="Local application configuration. Salesforce credentials are never stored in the browser." />
+      <PageHeader title="Settings" subtitle="How this app is running. Salesforce passwords are never stored in the browser." />
       <Card className="space-y-2 text-sm">
         <p>Bind address: 127.0.0.1</p>
         <p>Fixture gateway: {String(q.data?.fixture ?? false)}</p>

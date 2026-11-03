@@ -19,11 +19,12 @@ npm run dev
 
 Open http://127.0.0.1:5173. The API listens on http://127.0.0.1:4317.
 
-1. Create a local operator password (stored as a scrypt hash; never sent to Salesforce).
-2. Open **Environment Settings**.
-3. Add your CLI alias (for example `tnsiSandbox`). The intended label is only a hint.
-4. Click **Test Connection**. The app queries `Organization` and classifies Production vs Sandbox from `IsSandbox`.
-5. Start a **New Extraction**.
+1. Open **Connect Salesforce**.
+2. Add your CLI alias (for example `tnsiSandbox`). The intended label is only a hint.
+3. Click **Connect with Salesforce**. The app queries `Organization` and classifies Production vs Sandbox from `IsSandbox`.
+4. Open **Pull permissions** and start a read-only pull.
+
+There is no SPI operator password for local use. Salesforce login is the real sign-in. To lock a hosted site, set `SPI_OPERATOR_PASSWORD` (at least 8 characters).
 
 To authenticate Production:
 
@@ -49,7 +50,7 @@ Every extracted row stores `source_channel` and `extraction_status`. Missing dat
 ## Security
 
 - Local development binds to `127.0.0.1`. On Render it listens on `0.0.0.0` and `PORT`.
-- On a public host, the first visit can create the operator password. Set `SPI_OPERATOR_PASSWORD` (at least 8 characters) to skip that screen and choose the password before anyone else can
+- Local use has no SPI password. On a public host, set `SPI_OPERATOR_PASSWORD` (at least 8 characters) to show a lock screen. If it is empty, the site opens without that extra password.
 - Session cookie is `httpOnly` and `SameSite=strict`, and `Secure` when Render sets `RENDER=true`
 - Mutating API calls require an `X-SPI-CSRF` header
 - Tokens stay in the Salesforce CLI auth store and are never returned to the browser
@@ -82,8 +83,8 @@ SQLite and generated reports are written to `data/` (gitignored). Interrupted ru
 
 1. Push this repo to GitHub.
 2. In Render, choose **New** → **Blueprint** and select the repo.
-3. Optionally set `SPI_OPERATOR_PASSWORD` (at least 8 characters) before the first visit. If it is empty, the site still starts and the first page asks you to create the operator password.
-4. Open the service URL, sign in with that password, then use **Connect with Salesforce**. Render has no desktop, so the page shows a device-login link and code. Complete that login in your own browser.
+3. Optionally set `SPI_OPERATOR_PASSWORD` (at least 8 characters) to lock the site. If it is empty, the site opens with no extra password.
+4. Open the service URL, then use **Connect Salesforce**. Render has no desktop, so the page shows a device-login link and code. Complete that login in your own browser.
 5. Change `region` in `render.yaml` before the first deploy if Oregon is the wrong location. Region cannot be changed later.
 
 The build installs Salesforce CLI into `.sf-cli` (not committed). Auth files are linked from the persistent disk, with `SFDX_USE_GENERIC_UNIX_KEYCHAIN=true` so Linux does not look for a desktop keychain.

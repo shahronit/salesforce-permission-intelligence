@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { JIRA_KEY, type MatrixSourceKind } from '@spi/shared';
+import { JIRA_KEY, type MatrixSourceKind, type OrgMatrixTabId } from '@spi/shared';
 import { config } from '../config.js';
 import { newId } from '../db/client.js';
 import { GoogleSheets, spreadsheetIdFromUrl } from '../integrations/google.js';
@@ -9,16 +9,18 @@ import { SharePoint, isSharePointUrl } from '../integrations/sharepoint.js';
 import { getIntegration } from '../integrations/store.js';
 import { safeFilename } from '../reports/download.js';
 import { readRawTabs } from '../validation/parseUpload.js';
+import { applyWriteToGrid, gridToCsv } from './csvWrite.js';
+import { appendOrgTabsToBuffer } from './matrixWorkbook.js';
 import type { RawTab, TabWrite, WriteResult } from './types.js';
 import { workbookWithTabs } from './xlsxWriter.js';
 
 export type SourceRead = { title: string; tabs: RawTab[] };
 
-export type WriteContext = { syncId: string; stem: string };
+export type WriteContext = { syncId: string; stem: string; runId?: string; addMissingTabs?: OrgMatrixTabId[] };
 
 export interface MatrixSource {
   read(): Promise<SourceRead>;
-  /** Adds new tabs. Never edits or removes existing tabs. Uploads are overwritten with the combined workbook. */
+  /** Uploads: overwrite the stored file in the same format. Google/SharePoint: add tabs. */
   write(writes: TabWrite[], ctx: WriteContext): Promise<WriteResult>;
 }
 
@@ -53,7 +55,7 @@ export function loadUpload(id: string): { buf: Buffer; filename: string } {
   return { buf: fs.readFileSync(path.join(dir, `source${path.extname(filename).toLowerCase()}`)), filename };
 }
 
-/** Replaces the stored upload. CSV sources are promoted to .xlsx so extra tabs can be kept. */
+/** Replaces the stored upload, keeping the display name (and extension) the caller passes. */
 function replaceStoredUpload(id: string, buf: Buffer, displayName: string) {
   const dir = matrixDir('uploads', id);
   const metaFile = path.join(dir, 'meta.json');
@@ -137,15 +139,32 @@ export function sourceFor(kind: MatrixSourceKind, ref: string): MatrixSource {
       const { buf, filename } = loadUpload(ref);
       const ext = path.extname(filename).toLowerCase();
       const isCsv = ext === '.csv' || ext === '.txt';
-      const out = await workbookWithTabs({
+      const tabWrites = writes.filter((w) => w.sourceTab);
+      const extraTabs = (ctx.addMissingTabs ?? []).filter((id) => id);
+      if (isCsv && extraTabs.length === 0) {
+        const tabs = await readRawTabs(buf, filename);
+        const w = tabWrites[0];
+        const grid = w ? applyWriteToGrid(tabs[0].grid, w) : tabs[0].grid;
+        const out = Buffer.from(gridToCsv(grid), 'utf8');
+        const name = safeFilename(filename);
+        replaceStoredUpload(ref, out, filename);
+        return { tabs: tabWrites.map((t) => t.title), url: null, file: saveOutput(ctx.syncId, name, out), filename: name };
+      }
+      let out = await workbookWithTabs({
         original: isCsv ? null : buf,
         csvTab: isCsv ? (await readRawTabs(buf, filename))[0] : undefined,
-        writes,
+        writes: tabWrites,
       });
-      const storedName = isCsv ? `${path.basename(filename, ext)}.xlsx` : filename;
+      let added: string[] = [];
+      if (extraTabs.length && ctx.runId) {
+        const next = await appendOrgTabsToBuffer(out, ctx.runId, extraTabs);
+        out = next.buffer;
+        added = next.added;
+      }
+      const storedName = extraTabs.length && isCsv ? `${path.basename(filename, ext)}.xlsx` : filename;
       replaceStoredUpload(ref, out, storedName);
-      const name = `${safeFilename(path.basename(filename, ext))}_${ctx.stem}.xlsx`;
-      return { tabs: writes.map((w) => w.title), url: null, file: saveOutput(ctx.syncId, name, out), filename: name };
+      const name = safeFilename(storedName);
+      return { tabs: [...tabWrites.map((t) => t.title), ...added], url: null, file: saveOutput(ctx.syncId, name, out), filename: name };
     },
   };
 }

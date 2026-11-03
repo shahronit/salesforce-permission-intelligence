@@ -207,13 +207,12 @@ export default function Comparisons() {
   return (
     <>
       <PageHeader
-        title="Org Audit and Comparison"
-        subtitle="Compare two orgs, such as Prod and UAT or UAT and Dev, to see which permissions are missing or different. Read-only: nothing is ever synchronized between orgs."
+        title="Compare two orgs"
+        subtitle="See which permissions are missing or different. This is read-only. Nothing is copied between orgs."
       />
       <Card className="space-y-3">
-        <p className="text-sm text-slate-600">
-          Pick a completed extraction from each org. For a fair audit, run the same scope and categories on both. Tip: select both orgs in
-          New Extraction to compare them automatically when the runs finish.
+        <p className="text-sm text-indigo-800/80">
+          Pick a finished pull from each org. Use the same who and what on both. Tip: select both orgs in Pull permissions to compare them when the runs finish.
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           {(['left', 'right'] as const).map((side) => (

@@ -10,4 +10,4 @@ console.log('Demo data ready for a management walkthrough.');
 console.log(`  Production: ${result.production?.alias}  run ${result.production?.runId}`);
 console.log(`  UAT:        ${result.sandbox?.alias}  run ${result.sandbox?.runId}`);
 console.log(`  Comparison: ${result.comparisonId}`);
-console.log('Open http://localhost:5173 and walk Home → Results → Personas → Org Audit → Validate → Security Matrix Sync.');
+console.log('Open http://localhost:5173 and walk Home → Connect Salesforce → Pull permissions → Check a spreadsheet → Update your matrix.');

@@ -89,7 +89,7 @@ function renderMatrix() {
   );
 }
 
-describe('Security Matrix Sync', () => {
+describe('Update your matrix', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -203,7 +203,7 @@ describe('Security Matrix Sync', () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a matrix' }));
     const file = new File(['x'], 'Sales matrix.xlsx');
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [file] } });
     await screen.findByLabelText('This tab is Object Matrix');
@@ -211,6 +211,10 @@ describe('Security Matrix Sync', () => {
     expect(screen.getByText(/Reading the whole matrix: Sales_Base, Sales_Manager_Plus/)).toBeTruthy();
     expect((screen.getByLabelText('Link name') as HTMLInputElement).value).toBe('Sales matrix');
     expect((screen.getByLabelText('Trigger status') as HTMLInputElement).value).toBe('Ready for QA');
+    expect(screen.getByLabelText('Create Profiles tab')).toBeTruthy();
+    expect(screen.getByLabelText('Create Permission Sets tab')).toBeTruthy();
+    expect((screen.getByLabelText('Add missing object rows from the org') as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByLabelText('Create Profiles tab'));
 
     const save = screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -237,6 +241,8 @@ describe('Security Matrix Sync', () => {
       app: { definitionId: '06m000000000001AAA', developerName: 'Sales_Console', label: 'Sales Console', objectApiNames: ['Account'], tabNames: ['standard-Account'] },
       triggerStatus: 'Ready for QA',
       allowedMovers: ['dev@acme.test', 'architect@acme.test'],
+      addMissingRows: false,
+      addMissingTabs: ['profiles'],
       sheets: [{ layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base', 'Sales_Manager_Plus'] }],
     });
   });
@@ -244,7 +250,7 @@ describe('Security Matrix Sync', () => {
   it('maps all mappable tabs by default and can switch to one tab', async () => {
     stubMatrixFetch({ ...PREVIEW, title: 'Sales matrix.xlsx', sheets: [MATRIX_TAB, READ_ME] });
     renderMatrix();
-    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a matrix' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'Sales matrix.xlsx')] } });
     await screen.findByLabelText('This tab is Object Matrix');
     expect((screen.getByLabelText('Map all tabs') as HTMLInputElement).checked).toBe(true);
@@ -262,15 +268,15 @@ describe('Security Matrix Sync', () => {
   it('warns that a CSV is a single tab', async () => {
     stubMatrixFetch({ sourceKind: 'upload_csv', sourceRef: 'upl_csv', title: 'CRM Grooming.xlsx - Object Level Access.csv', sheets: [MATRIX_TAB] });
     renderMatrix();
-    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a matrix' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'CRM Grooming.xlsx - Object Level Access.csv')] } });
-    expect(await screen.findByText(/CSV, so only one tab is in the file/)).toBeTruthy();
+    expect(await screen.findByText(/CSV, so the updated copy stays a CSV/)).toBeTruthy();
   });
 
   it('includes a detected object-level access tab as blocks and saves Y/N column mapping', async () => {
     const calls = stubMatrixFetch({ sourceKind: 'upload_xlsx', sourceRef: 'upl_2', title: 'grooming.xlsx', sheets: [BLOCK_TAB] });
     renderMatrix();
-    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a matrix' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'grooming.xlsx')] } });
     await screen.findByLabelText('This tab is Object Level Access');
     expect((screen.getByLabelText('This tab is Object Level Access') as HTMLSelectElement).value).toBe('personas');
@@ -289,7 +295,7 @@ describe('Security Matrix Sync', () => {
         include: true,
         subjectType: 'persona',
         subjectRow: 1,
-        addMissingRows: true,
+        addMissingRows: false,
         rowMap: {},
       },
     ]);
@@ -322,7 +328,7 @@ describe('Security Matrix Sync', () => {
       }
     });
     renderMatrix();
-    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a matrix' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'personas.xlsx')] } });
     await screen.findByLabelText('This tab is Personas');
     fireEvent.change(screen.getByLabelText('This tab is Personas'), { target: { value: 'personas' } });
@@ -359,7 +365,7 @@ describe('Security Matrix Sync', () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'New link' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a matrix' }));
     fireEvent.change(screen.getByLabelText('Upload matrix file'), { target: { files: [new File(['x'], 'Sales matrix.xlsx')] } });
     await screen.findByLabelText('This tab is Object Matrix');
     fireEvent.change(screen.getByLabelText('Subject type for Object Matrix'), { target: { value: 'permission_set' } });
@@ -367,5 +373,82 @@ describe('Security Matrix Sync', () => {
     fireEvent.change(screen.getByLabelText('Org connection'), { target: { value: 'env_1' } });
     expect(await screen.findByText(/Results may be affected because the org and the sheet are different/)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('opens an existing link for editing and saves changes with PUT', async () => {
+    const saved = {
+      id: 'mxl_edit',
+      name: 'Sales matrix',
+      sourceKind: 'upload_xlsx',
+      sourceRef: 'upl_1',
+      sourceTitle: 'Sales matrix.xlsx',
+      environmentId: 'env_1',
+      environmentAlias: 'uat',
+      environmentLabel: 'Sandbox',
+      scopeFromRunId: null,
+      scopeSummary: 'Whole org',
+      app: null,
+      addMissingRows: false,
+      addMissingTabs: ['profiles'],
+      sheets: [
+        {
+          layout: 'wide',
+          sheetName: 'Object Matrix',
+          include: true,
+          accessType: 'object_permissions',
+          subjectType: 'permission_set',
+          itemColumn: 'Object',
+          subjectColumns: ['Sales_Base', 'Sales_Manager_Plus'],
+          addMissingRows: false,
+        },
+      ],
+      jiraJql: 'project = SEC',
+      triggerStatus: 'Ready for QA',
+      allowedMovers: ['dev@acme.test'],
+      commentOnTicket: false,
+      enabled: true,
+      lastSyncedAt: null,
+      orgWarning: null,
+    };
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        if (url === '/api/integrations') return json(INTEGRATIONS);
+        if (url.startsWith('/api/integrations/google/gcloud')) return json(GCLOUD);
+        if (url === '/api/matrix/links') return json([saved]);
+        if (url === '/api/matrix/links/mxl_edit/source') return json(PREVIEW);
+        if (url === '/api/matrix/links/mxl_edit' && init?.method === 'PUT') return json({ ...saved, name: 'Sales matrix v2' });
+        if (url.startsWith('/api/matrix/syncs')) return json([]);
+        if (url === '/api/environments') return json([{ id: 'env_1', alias: 'uat', label: 'Sandbox', org_name: 'Acme UAT' }]);
+        if (url === '/api/runs') return json([]);
+        return json({});
+      }),
+    );
+    renderMatrix();
+    expect(await screen.findByText('Sales matrix')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Sales matrix' }));
+    expect(await screen.findByRole('heading', { name: 'Edit matrix link' })).toBeTruthy();
+    await screen.findByLabelText('This tab is Object Matrix');
+    expect((screen.getByLabelText('Link name') as HTMLInputElement).value).toBe('Sales matrix');
+    expect((screen.getByLabelText('Jira filter') as HTMLInputElement).value).toBe('project = SEC');
+    expect((screen.getByLabelText('Create Profiles tab') as HTMLInputElement).checked).toBe(true);
+    await waitFor(() => expect((screen.getByLabelText('Org connection') as HTMLSelectElement).value).toBe('env_1'));
+    expect((screen.getByLabelText('Subject type for Object Matrix') as HTMLSelectElement).value).toBe('permission_set');
+    fireEvent.change(screen.getByLabelText('Link name'), { target: { value: 'Sales matrix v2' } });
+    const save = screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/matrix/links/mxl_edit' && c.init?.method === 'PUT')).toBe(true));
+    const body = JSON.parse(String(calls.find((c) => c.url === '/api/matrix/links/mxl_edit' && c.init?.method === 'PUT')!.init?.body));
+    expect(body).toMatchObject({
+      name: 'Sales matrix v2',
+      sourceKind: 'upload_xlsx',
+      sourceRef: 'upl_1',
+      environmentId: 'env_1',
+      addMissingTabs: ['profiles'],
+      enabled: true,
+    });
   });
 });

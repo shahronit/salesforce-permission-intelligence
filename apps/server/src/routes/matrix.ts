@@ -1,7 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { matrixLinkSchema, matrixRunSchema, runConfigSchema, sheetOrgMismatch, type MatrixLinkInput, type MatrixSourceKind, type SheetOrgHint } from '@spi/shared';
+import {
+  matrixLinkSchema,
+  matrixRunSchema,
+  runConfigSchema,
+  sheetOrgMismatch,
+  type AppScope,
+  type MatrixLinkInput,
+  type MatrixSourceKind,
+  type OrgMatrixTabId,
+  type SheetOrgHint,
+} from '@spi/shared';
 import { audit } from '../auth.js';
 import { getDb, newId, nowIso } from '../db/client.js';
 import { JiraClient } from '../integrations/jira.js';
@@ -84,15 +94,17 @@ function linkView(
 ) {
   const stored = JSON.parse(l.run_config_json) as {
     scopeFromRunId: string | null;
-    config: { scope?: { users?: unknown[]; app?: { label?: string } | null } | null; categories?: string[] };
+    config: { scope?: { users?: unknown[]; app?: AppScope | null } | null; categories?: string[] };
     sheetOrg?: SheetOrgHint;
+    addMissingRows?: boolean;
+    addMissingTabs?: OrgMatrixTabId[];
   };
   const scope = stored.config.scope;
   return {
     id: l.id,
     name: l.name,
     sourceKind: l.source_kind,
-    sourceRef: l.source_kind.startsWith('upload') ? null : l.source_ref,
+    sourceRef: l.source_ref,
     sourceTitle: l.source_title || (l.source_kind.startsWith('upload') ? uploadName(l.source_ref) : null),
     environmentId: l.environment_id,
     environmentAlias: l.env_alias ?? null,
@@ -102,6 +114,9 @@ function linkView(
       ? [scope.users?.length ? `${scope.users.length} user(s)` : null, scope.app?.label ? `app ${scope.app.label}` : null].filter(Boolean).join(', ') || 'Scoped run'
       : 'Whole org',
     categories: stored.config.categories?.length ?? null,
+    app: scope?.app ?? null,
+    addMissingRows: stored.addMissingRows ?? true,
+    addMissingTabs: stored.addMissingTabs ?? [],
     sheets: JSON.parse(l.sheets_json),
     jiraJql: l.jira_jql ?? '',
     triggerStatus: l.trigger_status,
@@ -167,7 +182,16 @@ async function validateLink(body: MatrixLinkInput) {
   if (problems.length) throw Object.assign(new Error(problems.join('. ')), { statusCode: 400 });
   if (!longCfgs.length && !blockCfgs.length) throw Object.assign(new Error('Include at least one tab.'), { statusCode: 400 });
   const sheetOrg = readSheetOrg(read.tabs);
-  return { runConfig: JSON.stringify({ scopeFromRunId: body.scopeFromRunId ?? null, config, sheetOrg }), title: body.sourceTitle || read.title };
+  return {
+    runConfig: JSON.stringify({
+      scopeFromRunId: body.scopeFromRunId ?? null,
+      config,
+      sheetOrg,
+      addMissingRows: body.addMissingRows,
+      addMissingTabs: body.addMissingTabs,
+    }),
+    title: body.sourceTitle || read.title,
+  };
 }
 
 function zodError(issues: Array<{ path: (string | number)[]; message: string }>) {
@@ -254,6 +278,23 @@ export function registerMatrixRoutes(app: FastifyInstance) {
     return l ? linkView(l) : reply.code(404).send({ error: 'Not found' });
   });
 
+  app.get('/api/matrix/links/:id/source', async (req, reply) => {
+    const l = getLink((req.params as { id: string }).id);
+    if (!l) return reply.code(404).send({ error: 'Not found' });
+    try {
+      const read = await sourceFor(l.source_kind, l.source_ref).read();
+      return {
+        sourceKind: l.source_kind,
+        sourceRef: l.source_ref,
+        title: read.title || l.source_title || l.name,
+        sheets: sheetMeta(read),
+        sheetOrg: readSheetOrg(read.tabs),
+      };
+    } catch (err) {
+      return sendError(reply, err, 400);
+    }
+  });
+
   app.post('/api/matrix/links', async (req, reply) => {
     const parsed = matrixLinkSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error.issues) });
@@ -277,7 +318,8 @@ export function registerMatrixRoutes(app: FastifyInstance) {
 
   app.put('/api/matrix/links/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    if (!getLink(id)) return reply.code(404).send({ error: 'Not found' });
+    const prev = getLink(id);
+    if (!prev) return reply.code(404).send({ error: 'Not found' });
     const parsed = matrixLinkSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error.issues) });
     try {
@@ -290,6 +332,10 @@ export function registerMatrixRoutes(app: FastifyInstance) {
         )
         .run(b.name, b.sourceKind, b.sourceRef, title, b.environmentId, runConfig, JSON.stringify(b.sheets), b.jiraJql, b.triggerStatus,
           JSON.stringify(b.allowedMovers), b.commentOnTicket ? 1 : 0, b.enabled ? 1 : 0, nowIso(), id);
+      if (prev.source_kind.startsWith('upload') && prev.source_ref !== b.sourceRef) {
+        const stillUsed = getDb().prepare('SELECT 1 FROM matrix_links WHERE source_ref = ? AND id != ?').get(prev.source_ref, id);
+        if (!stillUsed) fs.rmSync(matrixDir('uploads', path.basename(prev.source_ref)), { recursive: true, force: true });
+      }
       audit('matrix.link_update', id, b.name);
       return linkView(getLink(id)!);
     } catch (err) {
@@ -406,7 +452,9 @@ export function registerMatrixRoutes(app: FastifyInstance) {
       return reply.code(404).send({ error: 'No file to download for this sync.' });
     }
     audit('matrix.download', id, out.filename);
-    reply.headers(downloadHeaders('xlsx', out.filename, fs.statSync(out.file).size));
+    const ext = path.extname(out.filename).slice(1).toLowerCase();
+    const kind = ext === 'csv' || ext === 'txt' ? 'csv' : 'xlsx';
+    reply.headers(downloadHeaders(kind, out.filename, fs.statSync(out.file).size));
     return reply.send(fs.createReadStream(out.file));
   });
 }

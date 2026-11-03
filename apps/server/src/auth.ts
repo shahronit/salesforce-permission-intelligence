@@ -26,11 +26,29 @@ function hasSetup() {
   return Boolean(getDb().prepare('SELECT value FROM settings WHERE key = ?').get('password_hash'));
 }
 
+export function passwordLockEnabled() {
+  return Boolean(process.env.SPI_OPERATOR_PASSWORD);
+}
+
 export function registerAuth(app: FastifyInstance) {
-  app.get('/api/auth/status', async () => ({
-    setupRequired: !hasSetup(),
-    authenticated: false,
-  }));
+  app.get('/api/auth/status', async (req, reply) => {
+    if (!passwordLockEnabled()) {
+      const existing = getSession(req);
+      if (existing) {
+        return { passwordRequired: false, setupRequired: false, authenticated: true, csrfToken: existing.csrf };
+      }
+      const session = createSession();
+      setCookie(reply, session.id);
+      return { passwordRequired: false, setupRequired: false, authenticated: true, csrfToken: session.csrf };
+    }
+    const session = getSession(req);
+    return {
+      passwordRequired: true,
+      setupRequired: !hasSetup(),
+      authenticated: Boolean(session),
+      csrfToken: session?.csrf,
+    };
+  });
 
   app.post('/api/auth/setup', async (req, reply) => {
     if (hasSetup()) return reply.code(409).send({ error: 'Already configured' });

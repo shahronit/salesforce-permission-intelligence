@@ -3,10 +3,11 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { DEFAULT_CATEGORY_IDS, suggestRunName } from '@spi/shared';
 import { api } from '../api';
-import { Button, Card, ErrorBanner, PageHeader, StatusBadge } from '../components';
+import { Download } from 'lucide-react';
+import { Button, Card, ErrorBanner, IconBadge, PageHeader, StatusBadge } from '../components';
 import ScopePicker, { EMPTY_SCOPE, scopeProblem, toRunScope, type ScopeState } from './ScopePicker';
 
-const STEPS = ['Environments', 'Persona and Scope', 'Categories', 'Output', 'Review'];
+const STEPS = ['Org', 'Who to include', 'What to pull', 'File type', 'Review'];
 
 export default function Extract() {
   const nav = useNavigate();
@@ -55,10 +56,21 @@ export default function Extract() {
 
   return (
     <>
-      <PageHeader title="New Extraction" subtitle="Configure a read-only permission audit. The run uses verified organization identity, not the alias label." />
+      <PageHeader
+        title="Pull permissions"
+        subtitle="Choose an org and what to include. This only reads Salesforce. It never changes it."
+        icon={
+          <IconBadge tone="magenta">
+            <Download className="h-5 w-5" />
+          </IconBadge>
+        }
+      />
       <ol className="mb-6 flex flex-wrap gap-2 text-sm">
         {STEPS.map((s, i) => (
-          <li key={s} className={`rounded-full px-3 py-1 ${i === step ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-700'}`}>
+          <li
+            key={s}
+            className={`rounded-full px-3 py-1 font-extrabold ${i === step ? 'bg-indigo-600 text-white shadow-md' : 'bg-white/80 text-indigo-800'}`}
+          >
             {i + 1}. {s}
           </li>
         ))}
@@ -71,7 +83,7 @@ export default function Extract() {
             <button
               key={e.id}
               onClick={() => setEnvIds((cur) => (cur.includes(e.id) ? cur.filter((x) => x !== e.id) : [...cur, e.id]))}
-              className={`rounded-lg border p-4 text-left ${envIds.includes(e.id) ? 'border-blue-700 bg-blue-50' : 'border-slate-200 bg-white'}`}
+              className={`spi-pop rounded-3xl border p-4 text-left ${envIds.includes(e.id) ? 'border-indigo-500 bg-indigo-50' : 'border-white bg-white/80'}`}
             >
               <div className="flex items-center justify-between">
                 <div className="font-semibold">
@@ -85,10 +97,10 @@ export default function Extract() {
               <p className="text-xs text-slate-500">Last check: {e.last_validated_at ?? '—'}</p>
             </button>
           ))}
-          {!envs.data?.length ? <Card>No environments configured. Add one under Environment Settings.</Card> : null}
+          {!envs.data?.length ? <Card>No orgs yet. Connect Salesforce first.</Card> : null}
           <div className="md:col-span-2">
             <Button variant="secondary" to="/environments">
-              Manage Connections
+              Connect Salesforce
             </Button>
           </div>
         </div>
@@ -97,11 +109,11 @@ export default function Extract() {
       {step === 1 && (
         <div className="space-y-4">
           <Card>
-            <p className="text-sm text-slate-600">A profile is not automatically a persona. Inferred mappings stay Proposed until you approve them.</p>
+            <p className="text-sm text-indigo-800/80">A Profile is not automatically a job role. Suggested mappings stay Proposed until you approve them.</p>
             {(['both', 'business', 'assignments'] as const).map((m) => (
               <label key={m} className="mt-3 flex items-center gap-2 text-sm">
                 <input type="radio" checked={personaMode === m} onChange={() => setPersonaMode(m)} />
-                {m === 'both' ? 'Both business personas and Salesforce security assignments (recommended)' : m === 'business' ? 'Business personas only' : 'Salesforce security assignments only'}
+                {m === 'both' ? 'Job roles and Salesforce assignments (recommended)' : m === 'business' ? 'Job roles only' : 'Salesforce assignments only'}
               </label>
             ))}
           </Card>
@@ -120,10 +132,10 @@ export default function Extract() {
         <Card>
           <div className="mb-3 flex gap-2">
             <Button variant="secondary" onClick={() => setCategories((cats.data ?? []).map((c: any) => c.id))}>
-              Select All
+              Select all
             </Button>
             <Button variant="secondary" onClick={() => setCategories([])}>
-              Clear All
+              Clear all
             </Button>
           </div>
           <div className="grid gap-2 md:grid-cols-2">
@@ -153,7 +165,7 @@ export default function Extract() {
             {(['both', 'xlsx', 'csv'] as const).map((o) => (
               <label key={o} className="flex gap-2">
                 <input type="radio" checked={outputFormat === o} onChange={() => setOutputFormat(o)} />
-                {o === 'both' ? 'Both Excel and CSV (default)' : o === 'xlsx' ? 'Excel workbook' : 'CSV exports'}
+                {o === 'both' ? 'Excel and CSV (default)' : o === 'xlsx' ? 'Excel workbook' : 'CSV files'}
               </label>
             ))}
           </div>
@@ -174,7 +186,7 @@ export default function Extract() {
       {step === 4 && (
         <Card className="space-y-2 text-sm">
           <label className="block">
-            <strong>Run name</strong>
+            <strong>Name this pull</strong>
             <input
               aria-label="Run name"
               className="mt-1 block w-full max-w-xl rounded-md border border-slate-300 px-2 py-2"
@@ -210,16 +222,15 @@ export default function Extract() {
                 onChange={() => setOpts((o) => ({ ...o, compareEnvironments: !o.compareEnvironments }))}
               />
               <span>
-                <span className="font-medium">Compare these orgs when all extractions finish</span>
-                <span className="block text-slate-600">
-                  Creates a read-only audit under Environment Comparisons showing what is missing or different in each org. The first
-                  Production org is the baseline. Nothing is synchronized.
+                <span className="font-medium">Compare these orgs when the pulls finish</span>
+                <span className="block text-indigo-800/70">
+                  Shows what is missing or different in each org. The first Production org is the baseline. Nothing is copied between orgs.
                 </span>
               </span>
             </label>
           ) : null}
           <p>
-            <strong>Persona mode:</strong> {personaMode}
+            <strong>Job-role mode:</strong> {personaMode}
           </p>
           <p>
             <strong>Categories:</strong> {categories.length}
@@ -234,7 +245,7 @@ export default function Extract() {
             <strong>Scope:</strong>{' '}
             {scope ? (
               <>
-                Scoped extraction - not a full org inventory
+                Scoped pull — not the whole org
                 <ul className="ml-5 mt-1 list-disc">
                   {scope.users.length ? <li>Users: {scope.users.map((u) => u.name).join(', ')}</li> : null}
                   {scope.permissionSetIds.length ? <li>Permission sets: {scope.permissionSetIds.length} selected</li> : <li>Permission sets: all</li>}
@@ -253,7 +264,7 @@ export default function Extract() {
                 ) : null}
               </>
             ) : (
-              'Full org inventory'
+              'Whole org'
             )}
           </div>
           {warnings.map((w: any) => (
@@ -283,10 +294,10 @@ export default function Extract() {
                 api('/api/run-configs', { method: 'POST', body: JSON.stringify({ name: 'Saved extraction', config: runConfig() }) })
               }
             >
-              Save Configuration
+              Save this setup
             </Button>
             <Button disabled={run.isPending || envIds.length === 0 || !!problem} onClick={() => run.mutate()}>
-              {run.isPending ? 'Starting…' : 'Run Extraction'}
+              {run.isPending ? 'Starting…' : 'Pull permissions now'}
             </Button>
           </>
         )}

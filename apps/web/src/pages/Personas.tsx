@@ -18,12 +18,12 @@ export default function Personas() {
   return (
     <>
       <PageHeader
-        title="Persona Management"
-        subtitle="Business personas are stored locally. Approving a mapping does not change Salesforce assignments."
+        title="Job roles"
+        subtitle="Name the jobs people do. Approving a mapping does not change Salesforce."
       />
       <Card className="mb-4 flex flex-wrap items-end gap-2">
         <div>
-          <label className="text-sm">New persona</label>
+          <label className="text-sm">New job role</label>
           <input className="mt-1 block rounded-md border border-slate-300 px-3 py-2" value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <Button disabled={!name} onClick={() => create.mutate()}>

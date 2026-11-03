@@ -64,11 +64,7 @@ describe('report formatting and downloads', () => {
     await runExtraction(runId);
 
     app = await createApp();
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/auth/setup',
-      payload: { password: 'test-password-1', confirmPassword: 'test-password-1' },
-    });
+    const res = await app.inject({ method: 'GET', url: '/api/auth/status' });
     expect(res.statusCode).toBe(200);
     csrf = res.json().csrfToken;
     const setCookie = res.headers['set-cookie'];

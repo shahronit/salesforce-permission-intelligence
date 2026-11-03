@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BLOCK_SUBJECT_TYPES,
+  ORG_MATRIX_TABS,
   SUBJECT_TYPES,
   WIDE_ACCESS_TYPES,
   accessTypeDef,
@@ -11,12 +12,16 @@ import {
   personaNameFromRun,
   personaScopeMessage,
   sheetOrgMismatch,
+  type AppScope,
   type BlockSubjectType,
+  type MatrixSheetConfig,
+  type OrgMatrixTabId,
   type SheetOrgHint,
   type SubjectType,
 } from '@spi/shared';
 import { api, apiUpload } from '../api';
-import { Button, Card, ErrorBanner, PageHeader, StatusBadge, Table, WarningBanner } from '../components';
+import { Sparkles } from 'lucide-react';
+import { Button, Card, ErrorBanner, IconBadge, PageHeader, StatusBadge, Table, WarningBanner } from '../components';
 import { ProblemList, SELECT, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
 import { DownloadLink } from './RunFiles';
 import type { AppScopePreview, AppSummary } from './ScopePicker';
@@ -106,7 +111,7 @@ function applyKind(s: SheetMeta, prev: TabConfig, kind: TabKind): TabConfig {
   const subjectType: SubjectType = persona ? 'persona' : prev.wide.subjectType || (prev.long.subjectType !== 'column' ? prev.long.subjectType : '') || 'profile';
   const blockType: BlockSubjectType = persona ? 'persona' : prev.blocks.subjectType || 'profile';
   if (objectish && s.blocks) {
-    return { ...prev, kind, layout: 'blocks', blocks: { ...prev.blocks, subjectType: blockType, addMissingRows: true } };
+    return { ...prev, kind, layout: 'blocks', blocks: { ...prev.blocks, subjectType: blockType } };
   }
   if ((WIDE_ACCESS_TYPES as readonly string[]).includes(accessType) && (s.wide || (objectish && s.headers.length > 1))) {
     const itemColumn = s.wide?.itemColumn || prev.wide.itemColumn || s.headers[0] || '';
@@ -190,8 +195,12 @@ type LinkView = {
   environmentId: string;
   environmentAlias: string | null;
   environmentLabel: string | null;
+  scopeFromRunId: string | null;
   scopeSummary: string;
-  sheets: Array<{ sheetName: string; include: boolean; layout?: string }>;
+  app: AppScope | null;
+  addMissingRows: boolean;
+  addMissingTabs: OrgMatrixTabId[];
+  sheets: MatrixSheetConfig[];
   jiraJql: string;
   triggerStatus: string;
   allowedMovers: string[];
@@ -679,6 +688,53 @@ function suggestedBlockType(s: SheetMeta): BlockSubjectType {
   return (BLOCK_SUBJECT_TYPES as readonly string[]).includes(raw) ? (raw as BlockSubjectType) : 'profile';
 }
 
+function kindFromSaved(saved: MatrixSheetConfig, s: SheetMeta): TabKind | '' {
+  const access = saved.layout === 'blocks' ? 'object_permissions' : saved.accessType;
+  if (saved.layout === 'blocks' || access === 'object_permissions') {
+    return saved.layout === 'blocks' && saved.subjectType === 'persona'
+      ? 'personas'
+      : saved.layout !== 'blocks' && saved.subjectType === 'persona'
+        ? 'personas'
+        : 'object_level_access';
+  }
+  if (TAB_KIND_OPTIONS.some((k) => k.id === access)) return access as TabKind;
+  return guessKind(s);
+}
+
+function tabFromSaved(s: SheetMeta, saved?: MatrixSheetConfig): TabConfig {
+  const base = initialTab(s);
+  if (!saved) return base;
+  const kind = kindFromSaved(saved, s);
+  if (saved.layout === 'blocks') {
+    return {
+      ...base,
+      kind: kind || 'object_level_access',
+      layout: 'blocks',
+      blocks: { subjectType: saved.subjectType, subjectRow: saved.subjectRow, addMissingRows: saved.addMissingRows ?? false },
+    };
+  }
+  if (saved.layout === 'wide') {
+    return {
+      ...base,
+      kind,
+      layout: 'wide',
+      wide: {
+        accessType: saved.accessType,
+        subjectType: saved.subjectType,
+        itemColumn: saved.itemColumn,
+        objectColumn: saved.objectColumn ?? '',
+        subjectColumns: saved.subjectColumns,
+      },
+    };
+  }
+  return {
+    ...base,
+    kind,
+    layout: 'long',
+    long: { include: saved.include, accessType: saved.accessType, subjectType: saved.subjectType, mapping: saved.mapping },
+  };
+}
+
 function initialTab(s: SheetMeta): TabConfig {
   const long = initialConfig(s);
   const w = s.wide;
@@ -694,7 +750,7 @@ function initialTab(s: SheetMeta): TabConfig {
   const blocks: BlockConfig = {
     subjectType: suggestedBlockType(s),
     subjectRow: s.blocks?.suggestion?.subjectRow ?? s.blocks?.labelRows[0]?.row ?? 1,
-    addMissingRows: true,
+    addMissingRows: false,
   };
   const base: TabConfig = { kind: guessKind(s), layout: 'long', long, wide, blocks };
   const kind = base.kind;
@@ -753,24 +809,28 @@ function currentSubject(t: TabConfig): SubjectType | '' {
   return t.long.subjectType === 'column' ? '' : t.long.subjectType;
 }
 
-function LinkWizard({ onDone }: { onDone: () => void }) {
+function LinkWizard({ link, onDone }: { link?: LinkView; onDone: () => void }) {
   const qc = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState(link && !link.sourceKind.startsWith('upload') ? (link.sourceRef ?? '') : '');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [tabs, setTabs] = useState<TabConfig[]>([]);
   const [include, setInclude] = useState<boolean[]>([]);
   const [tabScope, setTabScope] = useState<'all' | 'one'>('all');
   const [oneTab, setOneTab] = useState(0);
-  const [name, setName] = useState('');
-  const [environmentId, setEnvironmentId] = useState('');
-  const [scopeRun, setScopeRun] = useState('');
-  const [useApp, setUseApp] = useState(false);
-  const [appId, setAppId] = useState('');
-  const [jql, setJql] = useState('');
-  const [status, setStatus] = useState('Ready for QA');
-  const [movers, setMovers] = useState('');
-  const [comment, setComment] = useState(false);
+  const [name, setName] = useState(link?.name ?? '');
+  const [environmentId, setEnvironmentId] = useState(link?.environmentId ?? '');
+  const [scopeRun, setScopeRun] = useState(link?.scopeFromRunId ?? '');
+  const [useApp, setUseApp] = useState(Boolean(link?.app));
+  const [appId, setAppId] = useState(link?.app?.definitionId ?? '');
+  const [jql, setJql] = useState(link?.jiraJql ?? '');
+  const [status, setStatus] = useState(link?.triggerStatus ?? 'Ready for QA');
+  const [movers, setMovers] = useState((link?.allowedMovers ?? []).join('; '));
+  const [comment, setComment] = useState(link?.commentOnTicket ?? false);
+  const [addMissingRows, setAddMissingRows] = useState(link?.addMissingRows ?? false);
+  const [addMissingTabs, setAddMissingTabs] = useState<OrgMatrixTabId[]>(link?.addMissingTabs ?? []);
+  const [loadError, setLoadError] = useState<Error | null>(null);
+  const [loadingSource, setLoadingSource] = useState(Boolean(link));
   const envs = useQuery({ queryKey: ['environments'], queryFn: () => api<Env[]>('/api/environments') });
   const runs = useQuery({ queryKey: ['runs'], queryFn: () => api<RunRow[]>('/api/runs') });
   const envRuns = useMemo(
@@ -778,6 +838,11 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
     [runs.data, environmentId],
   );
   const scopePersona = personaNameFromRun(envRuns.find((r) => r.id === scopeRun)?.name);
+  const missingOrgTabs = useMemo(() => {
+    if (!preview) return [];
+    const present = new Set(preview.sheets.map((s) => s.name.trim().toLowerCase()));
+    return ORG_MATRIX_TABS.filter((t) => !present.has(t.title.toLowerCase()));
+  }, [preview]);
   const apps = useQuery({
     queryKey: ['scope-apps', environmentId],
     queryFn: () => api<{ apps: AppSummary[] }>(`/api/environments/${environmentId}/apps`),
@@ -791,15 +856,34 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
     retry: false,
   });
 
-  const take = (p: Preview) => {
+  const hydrate = (p: Preview, saved?: LinkView) => {
     setPreview(p);
-    setTabs(p.sheets.map(initialTab));
-    const mappable = p.sheets.map((s) => sheetMappable(s));
-    const first = Math.max(0, mappable.findIndex(Boolean));
-    setOneTab(first);
-    setTabScope('all');
-    setInclude(mappable);
-    setName((n) => n || p.title.replace(/\.(xlsx|csv)$/i, ''));
+    setLoadError(null);
+    const byName = new Map((saved?.sheets ?? []).map((s) => [s.sheetName, s]));
+    const nextInclude = p.sheets.map((s) => {
+      const prev = byName.get(s.name);
+      return prev ? prev.include : sheetMappable(s);
+    });
+    setTabs(p.sheets.map((s) => tabFromSaved(s, byName.get(s.name))));
+    setInclude(nextInclude);
+    const selected = nextInclude.map((on, i) => (on ? i : -1)).filter((i) => i >= 0);
+    if (saved && selected.length === 1) {
+      setTabScope('one');
+      setOneTab(selected[0]);
+    } else {
+      setTabScope('all');
+      setOneTab(Math.max(0, nextInclude.findIndex(Boolean)));
+    }
+    if (saved) {
+      setName(saved.name);
+      if (!saved.sourceKind.startsWith('upload') && saved.sourceRef) setUrl(saved.sourceRef);
+    } else {
+      setName((n) => n || p.title.replace(/\.(xlsx|xlsm|csv|txt)$/i, ''));
+      if (!link) {
+        setAddMissingRows(false);
+        setAddMissingTabs([]);
+      }
+    }
   };
   const setScope = (scope: 'all' | 'one', index = oneTab) => {
     if (!preview) return;
@@ -807,11 +891,32 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
     setOneTab(index);
     setInclude(scope === 'all' ? preview.sheets.map((s) => sheetMappable(s)) : preview.sheets.map((_, i) => i === index));
   };
-  const fromUrl = useMutation({ mutationFn: () => api<Preview>('/api/matrix/preview', { method: 'POST', body: JSON.stringify({ url }) }), onSuccess: take });
-  const fromFile = useMutation({ mutationFn: (f: File) => apiUpload<Preview>('/api/matrix/preview/upload', f), onSuccess: take });
+  useEffect(() => {
+    if (!link) return;
+    let cancelled = false;
+    setLoadingSource(true);
+    api<Preview>(`/api/matrix/links/${link.id}/source`)
+      .then((p) => {
+        if (!cancelled) {
+          hydrate(p, link);
+          setLoadingSource(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err : new Error(String(err)));
+          setLoadingSource(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [link?.id]);
+  const fromUrl = useMutation({ mutationFn: () => api<Preview>('/api/matrix/preview', { method: 'POST', body: JSON.stringify({ url }) }), onSuccess: (p) => hydrate(p) });
+  const fromFile = useMutation({ mutationFn: (f: File) => apiUpload<Preview>('/api/matrix/preview/upload', f), onSuccess: (p) => hydrate(p) });
 
   const problems = preview ? preview.sheets.map((s, i) => (include[i] ? tabProblems(s, tabs[i]) : [])) : [];
-  const app = useApp && appScope.data
+  const liveApp = useApp && appScope.data
     ? {
         definitionId: appScope.data.app.definitionId,
         applicationId: appScope.data.app.applicationId,
@@ -821,6 +926,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
         tabNames: appScope.data.tabNames,
       }
     : null;
+  const app = liveApp ?? (useApp && link?.app && link.app.definitionId === appId ? link.app : null);
   const ready =
     preview &&
     include.some(Boolean) &&
@@ -831,8 +937,8 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
     (!useApp || Boolean(app));
   const save = useMutation({
     mutationFn: () =>
-      api('/api/matrix/links', {
-        method: 'POST',
+      api(link ? `/api/matrix/links/${link.id}` : '/api/matrix/links', {
+        method: link ? 'PUT' : 'POST',
         body: JSON.stringify({
           name: name.trim(),
           sourceKind: preview!.sourceKind,
@@ -848,7 +954,9 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
             .map((s) => s.trim())
             .filter(Boolean),
           commentOnTicket: comment,
-          enabled: true,
+          enabled: link?.enabled ?? true,
+          addMissingRows,
+          addMissingTabs,
           sheets: preview!.sheets.map((s, i) => {
             const t = tabs[i];
             if (t.layout === 'wide') {
@@ -863,6 +971,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
                 subjectColumns: t.wide.subjectColumns.length
                   ? t.wide.subjectColumns
                   : wholeMatrixSubjects(s, t.wide.itemColumn || s.headers[0], t.wide.objectColumn),
+                addMissingRows,
               };
             }
             if (t.layout === 'blocks') {
@@ -872,7 +981,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
                 include: include[i],
                 subjectType: t.blocks.subjectType || 'profile',
                 subjectRow: t.blocks.subjectRow,
-                addMissingRows: true,
+                addMissingRows,
                 rowMap: {},
               };
             }
@@ -883,6 +992,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
               accessType: t.long.accessType || 'object_permissions',
               subjectType: t.long.subjectType || 'profile',
               mapping: t.long.mapping,
+              addMissingRows,
             };
           }),
         }),
@@ -895,7 +1005,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
 
   return (
     <Card className="space-y-4">
-      <h2 className="text-lg font-semibold">New matrix link</h2>
+      <h2 className="text-lg font-semibold">{link ? 'Edit matrix link' : 'New matrix link'}</h2>
       <section className="space-y-2">
         <h3 className="text-sm font-semibold">1. The security matrix</h3>
         <div className="flex flex-wrap items-end gap-2">
@@ -914,13 +1024,13 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
           </Button>
           <span className="px-1 text-sm text-slate-500">or</span>
           <Button variant="secondary" disabled={fromFile.isPending} onClick={() => fileInput.current?.click()}>
-            {fromFile.isPending ? 'Reading…' : 'Upload Excel or CSV'}
+            {fromFile.isPending ? 'Reading…' : 'Upload workbook or CSV'}
           </Button>
           <input
             ref={fileInput}
             type="file"
             aria-label="Upload matrix file"
-            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            accept=".csv,.txt,.xlsx,.xlsm,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -929,7 +1039,8 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
             }}
           />
         </div>
-        <ErrorBanner error={(fromUrl.error ?? fromFile.error) as Error | null} />
+        <ErrorBanner error={(fromUrl.error ?? fromFile.error ?? loadError) as Error | null} />
+        {loadingSource ? <p className="text-sm text-slate-500">Reading the linked file…</p> : null}
         {preview ? (
           <div className="space-y-1 text-sm text-slate-700">
             <p>
@@ -939,11 +1050,11 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
             </p>
             <p className="text-xs text-slate-500">
               {preview.sourceKind.startsWith('upload')
-                ? 'The selected tab(s) are updated in place. Match: no change. Unmatch: the cell is updated. Missing: a new row is added. Every change is marked sky blue. A dated copy is also saved to download.'
-                : 'Each sync adds new tabs. Match: no change. Unmatch: the cell is updated. Missing: a new row is added. Every change is marked sky blue. Existing tabs in the live file are not edited.'}
+                ? 'The download is an updated copy of this same file — same name and format. Match: no change. Unmatch: the cell is updated in place. Extra org rows and extra org tabs are added only if you choose them below. Excel changes are marked sky blue.'
+                : 'Each sync adds new tabs in the live file. Match: no change. Unmatch: the cell is updated. Extra org rows and extra org tabs are added only if you choose them below. Existing tabs are not edited.'}
             </p>
             {preview.sourceKind === 'upload_csv' ? (
-              <WarningBanner message="This is a CSV, so only one tab is in the file. Upload the original .xlsx workbook to see and update every sheet." />
+              <WarningBanner message="This is a CSV, so the updated copy stays a CSV (values only). Choose extra org tabs below if you want an Excel workbook with those sheets added." />
             ) : null}
           </div>
         ) : null}
@@ -976,7 +1087,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Choosing a tab reads the entire matrix on that sheet. Match leaves the cell as it is. Unmatch updates the cell. Missing access in the sheet is added as a new row. All of those edits are marked sky blue.
+              Choosing a tab reads the entire matrix on that sheet. Match leaves the cell as it is. Unmatch updates the cell. Extra org rows and extra org tabs are optional below, so the copy can stay the same layout as the file you uploaded.
             </p>
             <PersonaScopeNote persona={scopePersona} />
             <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -1051,7 +1162,47 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
           </section>
 
           <section className="space-y-2">
-            <h3 className="text-sm font-semibold">3. The org to check</h3>
+            <h3 className="text-sm font-semibold">3. Missing from this file</h3>
+            <p className="text-xs text-slate-500">
+              The updated copy keeps this file&apos;s tabs and layout. Choose only the extra org rows or tabs you want added — nothing is appended by default.
+            </p>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                aria-label="Add missing object rows from the org"
+                checked={addMissingRows}
+                onChange={(e) => setAddMissingRows(e.target.checked)}
+              />
+              <span>Add object rows the org grants that mapped tabs do not list</span>
+            </label>
+            {missingOrgTabs.length ? (
+              <div className="space-y-1">
+                <p className="text-sm font-medium">Create tabs that are not in this file</p>
+                {missingOrgTabs.map((t) => (
+                  <label key={t.id} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      aria-label={`Create ${t.title} tab`}
+                      checked={addMissingTabs.includes(t.id)}
+                      onChange={(e) =>
+                        setAddMissingTabs((cur) => (e.target.checked ? [...cur, t.id] : cur.filter((id) => id !== t.id)))
+                      }
+                    />
+                    {t.title}
+                  </label>
+                ))}
+                {preview.sourceKind === 'upload_csv' && addMissingTabs.length ? (
+                  <p className="text-xs text-amber-800">Creating extra tabs turns the result into an Excel workbook, because CSV cannot hold more than one sheet.</p>
+                ) : null}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">This file already has every org inventory tab the extractor can add.</p>
+            )}
+          </section>
+
+          <section className="space-y-2">
+            <h3 className="text-sm font-semibold">4. The org to check</h3>
             <div className="grid gap-3 md:grid-cols-2">
               <label className="text-sm">
                 Org connection *
@@ -1143,7 +1294,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
           </section>
 
           <section className="space-y-2">
-            <h3 className="text-sm font-semibold">4. Jira trigger</h3>
+            <h3 className="text-sm font-semibold">5. Jira trigger</h3>
             <div className="grid gap-3 md:grid-cols-2">
               <label className="text-sm">
                 Link name *
@@ -1176,7 +1327,7 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
 
           <div className="flex flex-wrap items-center gap-3">
             <Button disabled={!ready || save.isPending} onClick={() => save.mutate()}>
-              {save.isPending ? 'Saving…' : 'Save link'}
+              {save.isPending ? 'Saving…' : link ? 'Save changes' : 'Save link'}
             </Button>
             <Button variant="ghost" onClick={onDone}>
               Cancel
@@ -1186,7 +1337,9 @@ function LinkWizard({ onDone }: { onDone: () => void }) {
           <ErrorBanner error={save.error as Error | null} />
         </>
       ) : (
-        <div>
+        <div className="space-y-2">
+          {loadingSource ? <p className="text-sm text-slate-500">Reading the linked file…</p> : null}
+          <ErrorBanner error={loadError} />
           <Button variant="ghost" onClick={onDone}>
             Cancel
           </Button>
@@ -1255,7 +1408,7 @@ function RunNow({ link }: { link: LinkView }) {
   );
 }
 
-function LinksList({ links }: { links: LinkView[] }) {
+function LinksList({ links, onEdit }: { links: LinkView[]; onEdit: (link: LinkView) => void }) {
   const qc = useQueryClient();
   const refresh = () => void qc.invalidateQueries({ queryKey: ['matrix-links'] });
   const toggle = useMutation({
@@ -1278,12 +1431,12 @@ function LinksList({ links }: { links: LinkView[] }) {
           <span>
             {SOURCE_LABEL[l.sourceKind]}
             <span className="block break-all text-xs text-slate-500">
-              {l.sourceRef ? (
+              {l.sourceKind.startsWith('upload') || !l.sourceRef ? (
+                l.sourceTitle
+              ) : (
                 <a className="text-blue-700 underline" href={l.sourceRef} target="_blank" rel="noreferrer">
                   {l.sourceTitle || 'Open sheet'}
                 </a>
-              ) : (
-                l.sourceTitle
               )}
               {' · '}
               {l.sheets.filter((s) => s.include).length} tab(s)
@@ -1308,6 +1461,9 @@ function LinksList({ links }: { links: LinkView[] }) {
           </label>,
           <div className="flex flex-col gap-2">
             <RunNow link={l} />
+            <Button variant="secondary" aria-label={`Edit ${l.name}`} onClick={() => onEdit(l)}>
+              Edit
+            </Button>
             <Button variant="ghost" disabled={remove.isPending} onClick={() => window.confirm(`Delete the link "${l.name}" and its sync history?`) && remove.mutate(l.id)}>
               Delete
             </Button>
@@ -1373,7 +1529,7 @@ function SyncHistory() {
             ) : null}
             {s.output?.filename ? (
               <DownloadLink primary href={`/api/matrix/syncs/${s.id}/download`}>
-                Download updated copy
+                Download updated file
               </DownloadLink>
             ) : null}
             {s.validation_id && s.run_id && s.status === 'Completed' ? (
@@ -1402,17 +1558,22 @@ function SyncHistory() {
 export default function MatrixSync() {
   const integrations = useQuery({ queryKey: ['integrations'], queryFn: () => api<Integrations>('/api/integrations') });
   const links = useQuery({ queryKey: ['matrix-links'], queryFn: () => api<LinkView[]>('/api/matrix/links') });
-  const [creating, setCreating] = useState(false);
+  const [wizard, setWizard] = useState<LinkView | 'new' | null>(null);
   const i = integrations.data;
   return (
     <>
       <PageHeader
-        title="Security Matrix Sync"
-        subtitle="Link a security matrix to an org. Map one tab or every tab in the workbook. Each selected tab is read in full and compared with the org: match leaves the cell as it is, unmatch updates it, and missing access is added as a new row. Every change is marked sky blue. Salesforce is never changed."
+        title="Update your matrix"
+        subtitle="Point at your Excel or CSV. We’ll fill unmatched cells in the same file. Changes in Excel are sky blue. Extra rows and tabs are added only if you choose them. Salesforce is never changed."
+        icon={
+          <IconBadge tone="lime">
+            <Sparkles className="h-5 w-5" />
+          </IconBadge>
+        }
       />
       <div className="space-y-6">
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold">Connections</h2>
+          <h2 className="text-lg font-extrabold">Apps you connect</h2>
           <ErrorBanner error={integrations.error as Error | null} />
           {i ? (
             <div className="grid gap-4 xl:grid-cols-3">
@@ -1426,19 +1587,21 @@ export default function MatrixSync() {
 
         <section className="space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Matrix links</h2>
-            {!creating ? <Button onClick={() => setCreating(true)}>New link</Button> : null}
+            <h2 className="text-lg font-extrabold">Your matrices</h2>
+            {!wizard ? <Button onClick={() => setWizard('new')}>Add a matrix</Button> : null}
           </div>
-          {creating ? <LinkWizard onDone={() => setCreating(false)} /> : null}
+          {wizard ? (
+            <LinkWizard key={wizard === 'new' ? 'new' : wizard.id} link={wizard === 'new' ? undefined : wizard} onDone={() => setWizard(null)} />
+          ) : null}
           {(links.data ?? []).length ? (
-            <LinksList links={links.data!} />
-          ) : !creating ? (
-            <p className="text-sm text-slate-500">No links yet. Add one to start syncing a matrix when tickets move to Ready for QA.</p>
+            <LinksList links={links.data!} onEdit={(l) => setWizard(l)} />
+          ) : !wizard ? (
+            <p className="text-sm text-indigo-700/70">No matrices yet. Add one to fill a sheet from Salesforce.</p>
           ) : null}
         </section>
 
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold">Sync history</h2>
+          <h2 className="text-lg font-extrabold">Past updates</h2>
           <SyncHistory />
         </section>
       </div>

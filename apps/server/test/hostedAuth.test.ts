@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { hostedAuthBlockReason } from '../src/auth.js';
+import { hostedAuthBlockReason, passwordLockEnabled } from '../src/auth.js';
 
 describe('hosted operator password', () => {
-  it('allows localhost without a bootstrap password', () => {
+  it('does not require a password when SPI_OPERATOR_PASSWORD is unset', () => {
+    expect(passwordLockEnabled()).toBe(false);
     expect(hostedAuthBlockReason('127.0.0.1', false)).toBeNull();
   });
   it('starts on a public host and only rejects a too-short bootstrap password', () => {

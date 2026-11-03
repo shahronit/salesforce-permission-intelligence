@@ -9,6 +9,7 @@ import {
   type BlockSheetConfig,
   type MatrixSheetConfig,
   type MatrixSourceKind,
+  type OrgMatrixTabId,
   type ValidationSheetConfig,
 } from '@spi/shared';
 import { audit } from '../auth.js';
@@ -183,7 +184,7 @@ export function prepareSheets(parsed: ParsedSheet[], sheets: MatrixSheetConfig[]
         problems.push(...p.map((x) => `${cfg.sheetName}: ${x}`));
         continue;
       }
-      const { layout: _layout, ...rest } = cfg;
+      const { layout: _layout, addMissingRows: _missing, ...rest } = cfg;
       longSheets.push(sheet);
       longCfgs.push(rest);
     }
@@ -239,7 +240,10 @@ export async function runSync(syncId: string) {
     const source = sourceFor(link.source_kind, link.source_ref);
     const read = await source.read();
     const parsed = read.tabs.map((t) => sheetFromGrid(t.name, t.grid)).filter((s): s is ParsedSheet => Boolean(s));
-    const sheets = JSON.parse(link.sheets_json) as MatrixSheetConfig[];
+    const stored = JSON.parse(link.run_config_json) as { addMissingRows?: boolean; addMissingTabs?: OrgMatrixTabId[] };
+    const addMissingRows = stored.addMissingRows ?? true;
+    const addMissingTabs = stored.addMissingTabs ?? [];
+    const sheets = (JSON.parse(link.sheets_json) as MatrixSheetConfig[]).map((s) => ({ ...s, addMissingRows }));
     const prepared = prepareSheets(parsed, sheets, read.tabs, personaFromRunId(runId));
     if (prepared.problems.length) throw new Error(`The sheet no longer matches the saved mapping: ${prepared.problems.join('. ')}`);
     if (!prepared.longCfgs.length && !prepared.blockCfgs.length) throw new Error('No tabs are included in this link.');
@@ -268,7 +272,7 @@ export async function runSync(syncId: string) {
       storeBlockResults(validationId, checkName, [...blocks.values()].flatMap((o) => o.results), prepared.longCfgs.length > 0, sheets);
     }
 
-    // 3. Uploads: edit original tabs in place (sky blue) and append missing org rows. Live Google/SharePoint files get new tabs instead.
+    // 3. Uploads: edit the original file in place (same format). Live Google/SharePoint files get new tabs instead.
     setStatus(syncId, 'Writing', 'Updating the matrix');
     const run = db
       .prepare(`SELECT r.name, r.org_id, r.org_name, r.environment_label FROM runs r WHERE r.id = ?`)
@@ -299,7 +303,7 @@ export async function runSync(syncId: string) {
       blocks,
     });
     const stem = updateStem(sync.ticket_key, sync.transitioned_at.slice(0, 10));
-    const written = await source.write(plan.writes, { syncId, stem });
+    const written = await source.write(plan.writes, { syncId, stem, runId, addMissingTabs });
     const orgWarning = sheetOrgMismatch(readSheetOrg(read.tabs), {
       verified_org_id: run.org_id,
       org_name: run.org_name,
@@ -312,7 +316,7 @@ export async function runSync(syncId: string) {
         const where = written.url ? written.url : 'a copy you can download from the Permission Intelligence app';
         await jiraClient(getIntegration('jira')).addComment(
           sync.ticket_key,
-          `Security matrix "${link.name}" was checked against the org: ${plan.changed} cell(s) changed, ${plan.added} added, ${plan.unchecked} not checked. New tabs: ${written.tabs.join(', ')} in ${where}.`,
+          `Security matrix "${link.name}" was checked against the org: ${plan.changed} cell(s) changed, ${plan.added} added, ${plan.unchecked} not checked. Updated: ${written.tabs.join(', ')} in ${where}.`,
         );
         output.comment = 'Posted';
       } catch (err) {

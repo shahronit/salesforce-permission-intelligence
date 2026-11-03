@@ -55,7 +55,7 @@ describe('validate access against an uploaded sheet', () => {
     getDb().prepare(`UPDATE sf_profiles SET permission_set_id = '0PS0000000000X1AAA' WHERE run_id = ? AND name = 'Custom Sales User'`).run(runId);
 
     app = await createApp();
-    const res = await app.inject({ method: 'POST', url: '/api/auth/setup', payload: { password: 'test-password-1', confirmPassword: 'test-password-1' } });
+    const res = await app.inject({ method: 'GET', url: '/api/auth/status' });
     csrf = res.json().csrfToken;
     const setCookie = res.headers['set-cookie'];
     cookie = String(Array.isArray(setCookie) ? setCookie[0] : setCookie).split(';')[0];

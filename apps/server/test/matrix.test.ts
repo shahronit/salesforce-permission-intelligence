@@ -95,7 +95,7 @@ describe('security matrix sync', () => {
     await runExtraction(runId);
     RUN_POLL_MS.value = 50;
     app = await createApp();
-    const res = await app.inject({ method: 'POST', url: '/api/auth/setup', payload: { password: 'test-password-1', confirmPassword: 'test-password-1' } });
+    const res = await app.inject({ method: 'GET', url: '/api/auth/status' });
     csrf = res.json().csrfToken;
     const setCookie = res.headers['set-cookie'];
     cookie = String(Array.isArray(setCookie) ? setCookie[0] : setCookie).split(';')[0];
@@ -201,7 +201,7 @@ describe('security matrix sync', () => {
     expect(moverAllowed(found[0], ['someone@acme.test'])).toBe(false);
   });
 
-  it('syncs a matrix workbook: fresh extraction, new tab with org values, change log, original untouched', async () => {
+  it('syncs a matrix workbook: updates the original file in place and keeps its name', async () => {
     const wb = new ExcelJS.Workbook();
     wb.addWorksheet('Read Me').addRow(['Security matrix for the sales team']);
     const ws = wb.addWorksheet('Object Matrix');
@@ -227,9 +227,10 @@ describe('security matrix sync', () => {
       scopeFromRunId: runId,
       jiraJql: 'project = SEC',
       triggerStatus: 'Ready for QA',
+      addMissingRows: true,
       sheets: [
         { layout: 'long', sheetName: 'Read Me', include: false, accessType: 'object_permissions', subjectType: 'profile', mapping: {} },
-        { layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base', 'Sales_Manager_Plus'] },
+        { layout: 'wide', sheetName: 'Object Matrix', include: true, accessType: 'object_permissions', subjectType: 'permission_set', itemColumn: 'Object', subjectColumns: ['Sales_Base', 'Sales_Manager_Plus'], addMissingRows: true },
       ],
     };
     const bad = await post('/api/matrix/links', { ...linkBody, sheets: [{ ...linkBody.sheets[1], itemColumn: 'Nope' }] });
@@ -238,7 +239,20 @@ describe('security matrix sync', () => {
     const created = await post('/api/matrix/links', linkBody);
     expect(created.statusCode).toBe(200);
     const link = created.json();
-    expect(link).toMatchObject({ name: 'Sales matrix', sourceRef: null, sourceTitle: 'Sales matrix.xlsx', scopeFromRunId: runId });
+    expect(link).toMatchObject({ name: 'Sales matrix', sourceRef: preview.sourceRef, sourceTitle: 'Sales matrix.xlsx', scopeFromRunId: runId });
+
+    const linkedSource = await get(`/api/matrix/links/${link.id}/source`);
+    expect(linkedSource.statusCode).toBe(200);
+    expect(linkedSource.json()).toMatchObject({ sourceKind: 'upload_xlsx', sourceRef: preview.sourceRef, title: 'Sales matrix.xlsx' });
+    const renamed = await app.inject({
+      method: 'PUT',
+      url: `/api/matrix/links/${link.id}`,
+      headers: { cookie, 'x-spi-csrf': csrf },
+      payload: { ...linkBody, name: 'Sales matrix v2' },
+    });
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toMatchObject({ name: 'Sales matrix v2', sourceRef: preview.sourceRef, addMissingRows: true });
+    expect((await get(`/api/matrix/links/${link.id}`)).json().name).toBe('Sales matrix v2');
 
     const started = await post(`/api/matrix/links/${link.id}/run`, { ticketKey: 'sec-1' });
     expect(started.statusCode).toBe(200);
@@ -247,7 +261,7 @@ describe('security matrix sync', () => {
     expect(sync).toMatchObject({ status: 'Completed', ticket_key: 'SEC-1', trigger: 'manual' });
     expect(sync.run_id).not.toBe(runId);
     expect(getDb().prepare('SELECT initiator, status FROM runs WHERE id = ?').get(sync.run_id)).toMatchObject({ initiator: 'jira:SEC-1', status: expect.stringMatching(/^Completed/) });
-    expect(sync.output).toMatchObject({ changed: 2, added: 1, filename: expect.stringMatching(/updated_SEC-1_\d{4}-\d{2}-\d{2}\.xlsx$/) });
+    expect(sync.output).toMatchObject({ changed: 2, added: 1, filename: 'Sales matrix.xlsx' });
     expect(sync.output.file).toBeUndefined();
     expect(sync.summary.byResult).toMatchObject({ Match: 2, Mismatch: 1, 'Missing in org': 1, 'Extra in org': 1 });
 
@@ -255,7 +269,7 @@ describe('security matrix sync', () => {
     expect(dl.statusCode).toBe(200);
     const out = new ExcelJS.Workbook();
     await out.xlsx.load(dl.rawPayload as unknown as ArrayBuffer);
-    expect(out.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix', 'Change log SEC-1']);
+    expect(out.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix']);
 
     const original = out.getWorksheet('Object Matrix')!;
     expect(original.getCell('A1').text).toBe('Object');
@@ -270,24 +284,14 @@ describe('security matrix sync', () => {
     expect(original.getCell('B4').text).toMatch(/R/);
     expect((original.getCell('A4').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
     expect(out.getWorksheet('Read Me')!.getCell('A1').text).toBe('Security matrix for the sales team');
-    expect(out.getWorksheet('Change log SEC-1')!.getCell('A1').text).toContain('for Jira SEC-1');
 
     const stored = loadUpload(preview.sourceRef);
     expect(stored.filename).toBe('Sales matrix.xlsx');
     const storedWb = new ExcelJS.Workbook();
     await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
-    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix', 'Change log SEC-1']);
+    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['Read Me', 'Object Matrix']);
     expect(storedWb.getWorksheet('Object Matrix')!.getCell('C2').text).toBe('CRED VA');
     expect(storedWb.getWorksheet('Object Matrix')!.getCell('A4').text).toBe('Opportunity');
-
-    const log = out.getWorksheet('Change log SEC-1')!;
-    expect(log.getRow(3).values).toEqual([undefined, 'Tab', 'Row', 'Subject', 'Item', 'Column', 'Before', 'After', 'Result', 'Note']);
-    const entries = Array.from({ length: log.rowCount - 3 }, (_, i) => Array.from({ length: 8 }, (_, c) => log.getCell(i + 4, c + 1).text));
-    expect(entries).toEqual([
-      ['Object Matrix', '2', 'Sales_Manager_Plus', 'Account', 'Sales_Manager_Plus', 'CRED', 'CRED VA', 'Mismatch'],
-      ['Object Matrix', '3', 'Sales_Base', 'Contact', 'Sales_Base', 'R', '', 'Missing in org'],
-      ['Object Matrix', 'Added', 'Sales_Base', 'Opportunity', 'Sales_Base', 'Not listed', 'CRE', 'Extra in org'],
-    ]);
 
     // The check behind the sync is visible on the Validate page.
     const v = await get(`/api/validations/${sync.validation_id}`);
@@ -326,7 +330,8 @@ describe('security matrix sync', () => {
         sourceKind: pre.sourceKind,
         sourceRef: pre.sourceRef,
         environmentId: envId,
-        sheets: [{ layout: 'long', sheetName: pre.sheets[0].name, include: true, accessType: 'user_role', subjectType: 'user', mapping: pre.sheets[0].detected.mapping }],
+        addMissingRows: true,
+        sheets: [{ layout: 'long', sheetName: pre.sheets[0].name, include: true, accessType: 'user_role', subjectType: 'user', mapping: pre.sheets[0].detected.mapping, addMissingRows: true }],
       })
     ).json();
     expect(link.scopeSummary).toBe('Whole org');
@@ -335,18 +340,15 @@ describe('security matrix sync', () => {
     expect(sync).toMatchObject({ status: 'Completed', run_id: runId });
     expect(sync.summary.byResult).toMatchObject({ Match: 1, 'Missing in org': 1, 'Extra in org': 1 });
 
-    const out = new ExcelJS.Workbook();
-    await out.xlsx.load((await get(`/api/matrix/syncs/${id}/download`)).rawPayload as unknown as ArrayBuffer);
-    expect(out.worksheets.map((w) => w.name)).toEqual(['roles', 'Change log SEC-9']);
+    const dl = await get(`/api/matrix/syncs/${id}/download`);
+    expect(dl.statusCode).toBe(200);
+    expect(String(dl.headers['content-type'])).toMatch(/csv/);
+    expect(String(dl.headers['content-disposition'])).toContain('roles.csv');
+    const csvOut = Buffer.from(dl.rawPayload as Buffer).toString('utf8');
+    expect(csvOut).toMatch(/sales\.mgr@example\.test,Sales Manager/);
     const stored = loadUpload(pre.sourceRef);
-    expect(stored.filename).toBe('roles.xlsx');
-    const storedWb = new ExcelJS.Workbook();
-    await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
-    expect(storedWb.worksheets.map((w) => w.name)).toEqual(out.worksheets.map((w) => w.name));
-    const updated = out.getWorksheet('roles')!;
-    // Row 3 of the CSV (sales.mgr) lists a role the user does not have, with no flag column to flip: the row is marked.
-    expect((updated.getCell('A3').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
-    expect([updated.getCell('A4').text, updated.getCell('B4').text]).toEqual(['sales.mgr@example.test', 'Sales Manager']);
+    expect(stored.filename).toBe('roles.csv');
+    expect(stored.buf.toString('utf8')).toMatch(/sales\.mgr@example\.test,Sales Manager/);
 
     expect((await post(`/api/matrix/links/${link.id}/run`, { ticketKey: 'not a key' })).statusCode).toBe(400);
     expect((await post(`/api/matrix/links/${link.id}/run`, { ticketKey: 'SEC-10', runId: 'run_missing' })).statusCode).toBe(400);
@@ -370,28 +372,23 @@ describe('security matrix sync', () => {
     const sync = await waitForSync(started.json().id);
     expect(sync.error ?? null).toBeNull();
     expect(sync).toMatchObject({ status: 'Completed', ticket_key: '', trigger: 'manual', run_id: runId });
-    expect(sync.output.filename).toMatch(/updated_\d{4}-\d{2}-\d{2}\.xlsx$/);
-    expect(sync.output.filename).not.toMatch(/updated_[A-Z0-9_]+-\d+_/);
+    expect(sync.output.filename).toBe('roles-manual.csv');
 
-    const date = sync.transitioned_at.slice(0, 10);
-    const out = new ExcelJS.Workbook();
-    await out.xlsx.load((await get(`/api/matrix/syncs/${sync.id}/download`)).rawPayload as unknown as ArrayBuffer);
-    expect(out.worksheets.map((w) => w.name)).toEqual(['roles-manual', `Change log ${date}`]);
-    expect(out.getWorksheet('roles-manual')!.getCell('A1').text).toBe('Username');
-    expect(out.getWorksheet(`Change log ${date}`)!.getCell('A1').text).toContain('requested manually');
-    expect(out.getWorksheet(`Change log ${date}`)!.getCell('A1').text).not.toContain('Jira');
+    const dl = await get(`/api/matrix/syncs/${sync.id}/download`);
+    expect(String(dl.headers['content-type'])).toMatch(/csv/);
+    const csvOut = Buffer.from(dl.rawPayload as Buffer).toString('utf8');
+    expect(csvOut).toMatch(/Username,Role/);
+    expect(csvOut).toMatch(/sales\.rep@example\.test,Sales Representative/);
+    expect(csvOut).not.toMatch(/Change log/);
 
     const stored = loadUpload(pre.sourceRef);
-    expect(stored.filename).toBe('roles-manual.xlsx');
-    const storedWb = new ExcelJS.Workbook();
-    await storedWb.xlsx.load(stored.buf as unknown as ArrayBuffer);
-    expect(storedWb.worksheets.map((w) => w.name)).toEqual(['roles-manual', `Change log ${date}`]);
+    expect(stored.filename).toBe('roles-manual.csv');
 
     const withTicket = await post(`/api/matrix/links/${link.id}/run`, { ticketKey: 'SEC-1', runId });
     expect(withTicket.statusCode).toBe(200);
     const ticketed = await waitForSync(withTicket.json().id);
     expect(ticketed.error ?? null).toBeNull();
-    expect(ticketed.output.filename).toMatch(/updated_SEC-1_\d{4}-\d{2}-\d{2}\.xlsx$/);
+    expect(ticketed.output.filename).toBe('roles-manual.csv');
   }, 60_000);
 
   it('lists every worksheet of an uploaded workbook, including hidden and empty tabs', async () => {
@@ -609,6 +606,7 @@ describe('security matrix sync', () => {
         sourceRef: preview.sourceRef,
         environmentId: envId,
         scopeFromRunId: runId,
+        addMissingRows: true,
         sheets: [
           {
             layout: 'wide',
@@ -618,6 +616,7 @@ describe('security matrix sync', () => {
             subjectType: 'persona',
             itemColumn: 'Object',
             subjectColumns: ['Account Executive', 'Sales Manager'],
+            addMissingRows: true,
           },
         ],
       });
@@ -642,8 +641,49 @@ describe('security matrix sync', () => {
       expect((tab.getCell('A4').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
       expect((tab.getCell('B4').fill as ExcelJS.FillPattern).fgColor?.argb).toBe('FF87CEEB');
       expect(tab.getCell('C4').text).toBe('');
+      expect(out.worksheets.map((w) => w.name)).toEqual(['Personas']);
     } finally {
       getDb().prepare('UPDATE runs SET name = ?, config_json = ? WHERE id = ?').run(orig.name, orig.config_json, runId);
     }
+  }, 60_000);
+
+  it('does not add extra org tabs unless they are chosen, and then only those tabs', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Object Matrix');
+    ws.addRow(['Object', 'Sales_Base']);
+    ws.addRow(['Account', 'CRE']);
+    const pre = (await uploadMatrix(Buffer.from(await wb.xlsx.writeBuffer()), 'partial-matrix.xlsx')).json();
+    const created = await post('/api/matrix/links', {
+      name: 'Partial matrix',
+      sourceKind: pre.sourceKind,
+      sourceRef: pre.sourceRef,
+      environmentId: envId,
+      scopeFromRunId: runId,
+      addMissingRows: false,
+      addMissingTabs: ['profiles'],
+      sheets: [
+        {
+          layout: 'wide',
+          sheetName: 'Object Matrix',
+          include: true,
+          accessType: 'object_permissions',
+          subjectType: 'permission_set',
+          itemColumn: 'Object',
+          subjectColumns: ['Sales_Base'],
+          addMissingRows: false,
+        },
+      ],
+    });
+    expect(created.statusCode).toBe(200);
+    const sync = await waitForSync((await post(`/api/matrix/links/${created.json().id}/run`, { ticketKey: 'SEC-21', runId })).json().id);
+    expect(sync.error ?? null).toBeNull();
+    expect(sync.output.filename).toBe('partial-matrix.xlsx');
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load((await get(`/api/matrix/syncs/${sync.id}/download`)).rawPayload as unknown as ArrayBuffer);
+    expect(out.worksheets.map((w) => w.name)).toEqual(['Object Matrix', 'Profiles']);
+    expect(out.getWorksheet('Object Matrix')!.getCell('A3').text).not.toBe('Opportunity');
+    expect(out.getWorksheet('Permission Sets')).toBeUndefined();
+    expect(out.getWorksheet('Personas')).toBeUndefined();
+    expect(out.getWorksheet('Roles')).toBeUndefined();
   }, 60_000);
 });

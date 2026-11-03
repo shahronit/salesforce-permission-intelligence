@@ -154,7 +154,7 @@ export class JiraClient {
 }
 
 export function jiraClient(cfg: JiraConfig | null) {
-  if (!cfg) throw new IntegrationError('Connect Jira first (Security Matrix Sync, Connections).', 400);
+  if (!cfg) throw new IntegrationError('Connect Jira first (Update your matrix, Apps you connect).', 400);
   return new JiraClient(cfg);
 }
 

@@ -8,6 +8,7 @@ export default defineConfig({
       SPI_GATEWAY: 'fixture',
       SPI_DATA_DIR: path.resolve(process.cwd(), '../../.vitest-data'),
       NODE_ENV: 'test',
+      SPI_OPERATOR_PASSWORD: '',
     },
   },
 });

@@ -1,7 +1,13 @@
+@import url("https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&display=swap");
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Segoe UI", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Nunito", ui-sans-serif, system-ui, sans-serif;
+  --color-fun-indigo: #4f46e5;
+  --color-fun-magenta: #d946ef;
+  --color-fun-sky: #38bdf8;
+  --color-fun-lime: #84cc16;
+  --color-fun-coral: #fb7185;
 }
 
 html,
@@ -12,6 +18,140 @@ body,
 
 body {
   font-family: var(--font-sans);
+  color: #1e1b4b;
+  background:
+    radial-gradient(1200px 600px at -10% -20%, #c7d2fe 0%, transparent 55%),
+    radial-gradient(900px 500px at 110% 0%, #f5d0fe 0%, transparent 50%),
+    radial-gradient(800px 480px at 80% 110%, #bae6fd 0%, transparent 55%),
+    linear-gradient(160deg, #eef2ff 0%, #fdf4ff 42%, #e0f2fe 100%);
+  background-attachment: fixed;
+}
+
+.spi-blobs {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.spi-blob {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(48px);
+  opacity: 0.5;
+  animation: spi-float 22s ease-in-out infinite;
+}
+
+.spi-blob-indigo {
+  width: 22rem;
+  height: 22rem;
+  left: -6rem;
+  top: 12%;
+  background: #818cf8;
+}
+
+.spi-blob-magenta {
+  width: 18rem;
+  height: 18rem;
+  right: -4rem;
+  top: -3rem;
+  background: #e879f9;
+  animation-duration: 26s;
+  animation-delay: -6s;
+}
+
+.spi-blob-sky {
+  width: 20rem;
+  height: 20rem;
+  right: 8%;
+  bottom: -5rem;
+  background: #7dd3fc;
+  animation-duration: 20s;
+  animation-delay: -10s;
+}
+
+.spi-blob-lime {
+  width: 14rem;
+  height: 14rem;
+  left: 28%;
+  bottom: 8%;
+  background: #bef264;
+  animation-duration: 28s;
+  animation-delay: -4s;
+}
+
+.spi-page {
+  animation: spi-fade-up 0.35s ease-out both;
+}
+
+.spi-nav-item {
+  animation: spi-fade-up 0.4s ease-out both;
+}
+
+.spi-pop {
+  transition:
+    transform 0.2s ease-out,
+    box-shadow 0.2s ease-out,
+    background-color 0.2s ease-out;
+}
+
+.spi-pop:hover {
+  transform: translateY(-2px) scale(1.01);
+}
+
+.spi-pop:active {
+  transform: translateY(0) scale(0.98);
+}
+
+.spi-active-dot {
+  animation: spi-pulse-soft 1.6s ease-in-out infinite;
+}
+
+@keyframes spi-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(24px, -18px, 0) scale(1.08);
+  }
+}
+
+@keyframes spi-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes spi-pulse-soft {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.12);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spi-blob,
+  .spi-page,
+  .spi-nav-item,
+  .spi-active-dot {
+    animation: none !important;
+  }
+  .spi-pop,
+  .spi-pop:hover,
+  .spi-pop:active {
+    transition: none;
+    transform: none;
+  }
 }
 
 .spi-table {
@@ -22,16 +162,16 @@ body {
 
 .spi-table th,
 .spi-table td {
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e0e7ff;
   padding: 0.55rem 0.75rem;
   text-align: left;
   vertical-align: top;
 }
 
 .spi-table th {
-  background: #f8fafc;
-  font-weight: 600;
-  color: #334155;
+  background: #eef2ff;
+  font-weight: 800;
+  color: #312e81;
   position: sticky;
   top: 0;
   z-index: 1;
