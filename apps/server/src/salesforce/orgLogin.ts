@@ -73,10 +73,23 @@ export function defaultLoginUrl(label: string, custom?: string) {
   return 'https://test.salesforce.com';
 }
 
+export function normalizeAuthorizeUrl(url: string) {
+  const parsed = new URL(url);
+  parsed.searchParams.set('response_type', 'code');
+  if (parsed.searchParams.has('code_challenge') && !parsed.searchParams.has('code_challenge_method')) {
+    parsed.searchParams.set('code_challenge_method', 'S256');
+  }
+  return parsed.toString();
+}
+
+export function windowsBrowserArgs(url: string) {
+  return ['url.dll,FileProtocolHandler', url] as const;
+}
+
 export function openBrowser(url: string) {
   const child =
     process.platform === 'win32'
-      ? spawn('cmd', ['/c', 'start', '', url], { stdio: 'ignore', windowsHide: true, detached: true })
+      ? spawn('rundll32', [...windowsBrowserArgs(url)], { stdio: 'ignore', windowsHide: true, detached: true })
       : process.platform === 'darwin'
         ? spawn('open', [url], { stdio: 'ignore', detached: true })
         : spawn('xdg-open', [url], { stdio: 'ignore', detached: true });
@@ -133,9 +146,9 @@ export async function startWebLogin(input: { alias: string; label: string; login
 }
 
 async function startCoreWebLogin(job: ConnectJob) {
-  const oauthServer = await WebOAuthServer.create({ oauthConfig: { loginUrl: job.instanceUrl } });
+  const oauthServer = await WebOAuthServer.create({ oauthConfig: { loginUrl: job.instanceUrl, useVerifier: true } });
   await oauthServer.start();
-  const authUrl = oauthServer.getAuthorizationUrl();
+  const authUrl = normalizeAuthorizeUrl(oauthServer.getAuthorizationUrl());
   job.verificationUrl = authUrl;
   job.message = 'Salesforce login is opening in your browser. Finish sign-in, then return here. If nothing opens, use Open Salesforce login.';
   openBrowser(authUrl);
