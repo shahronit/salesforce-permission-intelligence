@@ -411,6 +411,35 @@ describe('security matrix sync', () => {
     expect(pre.json().sheets.find((s: { name: string }) => s.name === 'Cover').rowCount).toBe(0);
   });
 
+  it('detects a long object list and a wide matrix under a title row', async () => {
+    const wb = new ExcelJS.Workbook();
+    const list = wb.addWorksheet('Profile Object Permissions');
+    list.addRow(['Profile Name', 'Object', 'Create', 'Read', 'Edit', 'Delete', 'View All Records', 'Modify All Records']);
+    list.addRow(['Standard User', 'Account', 'TRUE', 'TRUE', 'TRUE', 'FALSE', 'FALSE', 'FALSE']);
+    const matrix = wb.addWorksheet('Object Matrix');
+    matrix.addRow(['Security matrix for sales']);
+    matrix.addRow(['Object', 'Sales_Base']);
+    matrix.addRow(['Account', 'CRE']);
+    const fls = wb.addWorksheet('Field Access');
+    fls.addRow(['Object', 'Field', 'Sales_Base']);
+    fls.addRow(['Account', 'Name', 'R']);
+    const pre = (await uploadMatrix(Buffer.from(await wb.xlsx.writeBuffer()), 'detect-gaps.xlsx')).json();
+    expect(pre.sheets.find((s: { name: string }) => s.name === 'Profile Object Permissions')).toMatchObject({
+      blocks: null,
+      detected: { accessType: 'object_permissions', subjectType: 'profile' },
+    });
+    expect(pre.sheets.find((s: { name: string }) => s.name === 'Object Matrix').wide).toMatchObject({
+      accessType: 'object_permissions',
+      itemColumn: 'Object',
+      subjectColumns: ['Sales_Base'],
+    });
+    expect(pre.sheets.find((s: { name: string }) => s.name === 'Field Access').wide).toMatchObject({
+      accessType: 'field_permissions',
+      itemColumn: 'Field',
+      objectColumn: 'Object',
+    });
+  });
+
   it('warns when the sheet is for a different org than the connected one, and still saves the link', async () => {
     const env = getDb().prepare('SELECT verified_org_id, org_name FROM environments WHERE id = ?').get(envId) as { verified_org_id: string | null; org_name: string | null };
     expect(env.verified_org_id).toBe('00D000000000001AAA');

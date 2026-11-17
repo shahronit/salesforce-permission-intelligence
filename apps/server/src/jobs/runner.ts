@@ -14,7 +14,7 @@ export function runName(config: Partial<RunConfig>) {
   return suggestRunName(config.scope?.users ?? [], config.scope?.app?.label ?? null);
 }
 
-export function createRun(environmentId: string, config: unknown, initiator = 'local-operator', batchId: string | null = null) {
+export function createRun(environmentId: string, config: unknown, initiator = 'local-operator', batchId: string | null = null, userId: string | null = null) {
   const db = getDb();
   const active = db
     .prepare(`SELECT id FROM runs WHERE environment_id = ? AND status IN (${ACTIVE_RUN_STATUSES.map(() => '?').join(',')})`)
@@ -26,8 +26,8 @@ export function createRun(environmentId: string, config: unknown, initiator = 'l
   }
   const id = newId('run_');
   db.prepare(
-    `INSERT INTO runs(id,environment_id,status,config_json,initiator,created_at,name,batch_id) VALUES(?,?,?,?,?,?,?,?)`,
-  ).run(id, environmentId, 'Queued', JSON.stringify(config), initiator, nowIso(), runName(config as Partial<RunConfig>), batchId);
+    `INSERT INTO runs(id,environment_id,status,config_json,initiator,created_at,name,batch_id,user_id) VALUES(?,?,?,?,?,?,?,?,?)`,
+  ).run(id, environmentId, 'Queued', JSON.stringify(config), initiator, nowIso(), runName(config as Partial<RunConfig>), batchId, userId);
   audit('run.create', id, environmentId);
   queueMicrotask(() => {
     void start(id);

@@ -22,7 +22,7 @@ import {
 import { api, apiUpload } from '../api';
 import { Sparkles } from 'lucide-react';
 import { Button, Card, ErrorBanner, IconBadge, PageHeader, StatusBadge, Table, WarningBanner } from '../components';
-import { ProblemList, SELECT, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
+import { LongMapping, ProblemList, SELECT, configProblems, initialConfig, type SheetConfig, type SheetMeta } from '../sheetMapping';
 import { DownloadLink } from './RunFiles';
 import type { AppScopePreview, AppSummary } from './ScopePicker';
 
@@ -60,7 +60,7 @@ type Preview = {
   sheets: SheetMeta[];
   sheetOrg?: SheetOrgHint;
 };
-type WideConfig = { accessType: string; subjectType: SubjectType | ''; itemColumn: string; objectColumn: string; subjectColumns: string[] };
+type WideConfig = { accessType: string; subjectType: SubjectType | ''; itemColumn: string; objectColumn: string; subjectColumns: string[]; subjectsAsRows?: boolean };
 type BlockConfig = { subjectType: BlockSubjectType | ''; subjectRow: number; addMissingRows: boolean };
 type TabKind = (typeof TAB_KIND_OPTIONS)[number]['id'];
 type TabConfig = { kind: TabKind | ''; layout: 'long' | 'wide' | 'blocks'; long: SheetConfig; wide: WideConfig; blocks: BlockConfig };
@@ -93,6 +93,7 @@ function guessKind(s: SheetMeta): TabKind | '' {
     return fromLabel === 'persona' ? 'personas' : 'object_level_access';
   }
   const access = s.detected?.accessType || s.wide?.accessType;
+  if (s.wide?.subjectsAsRows && /persona/i.test(s.wide.itemColumn)) return 'personas';
   if (access === 'object_permissions') return 'object_level_access';
   if (access && TAB_KIND_OPTIONS.some((k) => k.id === access)) return access as TabKind;
   return '';
@@ -110,7 +111,7 @@ function applyKind(s: SheetMeta, prev: TabConfig, kind: TabKind): TabConfig {
   const accessType = accessForKind(kind);
   const subjectType: SubjectType = persona ? 'persona' : prev.wide.subjectType || (prev.long.subjectType !== 'column' ? prev.long.subjectType : '') || 'profile';
   const blockType: BlockSubjectType = persona ? 'persona' : prev.blocks.subjectType || 'profile';
-  if (objectish && s.blocks) {
+  if (objectish && s.blocks && !s.wide?.subjectsAsRows) {
     return { ...prev, kind, layout: 'blocks', blocks: { ...prev.blocks, subjectType: blockType } };
   }
   if ((WIDE_ACCESS_TYPES as readonly string[]).includes(accessType) && (s.wide || (objectish && s.headers.length > 1))) {
@@ -122,10 +123,11 @@ function applyKind(s: SheetMeta, prev: TabConfig, kind: TabKind): TabConfig {
       layout: 'wide',
       wide: {
         accessType,
-        subjectType,
+        subjectType: s.wide?.subjectsAsRows && persona ? 'persona' : subjectType,
         itemColumn,
         objectColumn,
         subjectColumns: wholeMatrixSubjects(s, itemColumn, objectColumn),
+        subjectsAsRows: s.wide?.subjectsAsRows,
       },
     };
   }
@@ -169,6 +171,9 @@ function matrixSubjectsLine(s: SheetMeta, t: TabConfig, persona: string | null) 
     }
     if (persona && scoped.personaMissing) {
       return `"${persona}" was not found on this tab. Other persona columns will be left unchanged.`;
+    }
+    if (t.wide.subjectsAsRows) {
+      return `Reading the whole matrix: each row is a ${t.wide.subjectType || 'subject'}, columns are objects (${cols.slice(0, 8).join(', ')}${cols.length > 8 ? '…' : ''}).`;
     }
     return `Reading the whole matrix: ${cols.join(', ') || 'no subject columns found'}.`;
   }
@@ -724,6 +729,7 @@ function tabFromSaved(s: SheetMeta, saved?: MatrixSheetConfig): TabConfig {
         itemColumn: saved.itemColumn,
         objectColumn: saved.objectColumn ?? '',
         subjectColumns: saved.subjectColumns,
+        subjectsAsRows: saved.subjectsAsRows,
       },
     };
   }
@@ -742,10 +748,11 @@ function initialTab(s: SheetMeta): TabConfig {
   const objectColumn = w?.objectColumn ?? '';
   const wide: WideConfig = {
     accessType: w?.accessType ?? '',
-    subjectType: 'profile',
+    subjectType: w?.subjectsAsRows ? 'persona' : 'profile',
     itemColumn,
     objectColumn,
     subjectColumns: wholeMatrixSubjects(s, itemColumn, objectColumn),
+    subjectsAsRows: w?.subjectsAsRows,
   };
   const blocks: BlockConfig = {
     subjectType: suggestedBlockType(s),
@@ -971,6 +978,7 @@ function LinkWizard({ link, onDone }: { link?: LinkView; onDone: () => void }) {
                 subjectColumns: t.wide.subjectColumns.length
                   ? t.wide.subjectColumns
                   : wholeMatrixSubjects(s, t.wide.itemColumn || s.headers[0], t.wide.objectColumn),
+                ...(t.wide.subjectsAsRows || s.wide?.subjectsAsRows ? { subjectsAsRows: true } : {}),
                 addMissingRows,
               };
             }
@@ -1087,20 +1095,31 @@ function LinkWizard({ link, onDone }: { link?: LinkView; onDone: () => void }) {
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Choosing a tab reads the entire matrix on that sheet. Match leaves the cell as it is. Unmatch updates the cell. Extra org rows and extra org tabs are optional below, so the copy can stay the same layout as the file you uploaded.
+              Tabs that look like a matrix are selected automatically. Others still appear so you can map them. Match leaves the cell as it is. Unmatch updates the cell. Extra org rows and extra org tabs are optional below, so the copy can stay the same layout as the file you uploaded.
             </p>
             <PersonaScopeNote persona={scopePersona} />
             <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
               {preview.sheets.map((s, i) => {
                 const t = tabs[i];
-                if (!t || !include[i]) return null;
+                if (!t || (tabScope === 'one' && i !== oneTab)) return null;
                 const setTab = (next: TabConfig) => setTabs((cur) => cur.map((x, j) => (j === i ? next : x)));
+                const setIncluded = (on: boolean) => setInclude((cur) => cur.map((v, j) => (j === i ? on : v)));
                 const subjects = matrixSubjectsLine(s, t, scopePersona);
                 const showSubject = t.kind !== 'personas';
+                const mapped = include[i];
                 return (
                   <div key={`${s.name}-${i}`} className="space-y-3 bg-slate-50/80 px-3 py-3">
                     <div className="flex flex-wrap items-center gap-3">
-                      <span className="min-w-0 truncate font-medium">{s.name}</span>
+                      <label className="flex min-w-0 items-center gap-2 font-medium">
+                        <input
+                          type="checkbox"
+                          className="shrink-0"
+                          aria-label={`Map tab ${s.name}`}
+                          checked={mapped}
+                          onChange={(e) => setIncluded(e.target.checked)}
+                        />
+                        <span className="truncate">{s.name}</span>
+                      </label>
                       <span className={`rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${t.kind ? 'bg-blue-50 text-blue-800 ring-blue-200' : 'bg-slate-100 text-slate-600 ring-slate-200'}`}>
                         {tabKind(s, t)}
                       </span>
@@ -1116,6 +1135,7 @@ function LinkWizard({ link, onDone }: { link?: LinkView; onDone: () => void }) {
                           onChange={(e) => {
                             const kind = e.target.value as TabKind | '';
                             setTab(kind ? applyKind(s, t, kind) : { ...t, kind: '' });
+                            if (kind) setIncluded(true);
                           }}
                         >
                           <option value="">Choose…</option>
@@ -1126,7 +1146,7 @@ function LinkWizard({ link, onDone }: { link?: LinkView; onDone: () => void }) {
                           ))}
                         </select>
                       </label>
-                      {showSubject ? (
+                      {mapped && t.layout !== 'long' && showSubject ? (
                         <label className="text-sm">
                           Each subject is a
                           <select
@@ -1143,12 +1163,17 @@ function LinkWizard({ link, onDone }: { link?: LinkView; onDone: () => void }) {
                             ))}
                           </select>
                         </label>
-                      ) : (
+                      ) : mapped && t.layout !== 'long' && !showSubject ? (
                         <p className="self-end text-sm text-slate-600">Each subject is a persona. The whole matrix on this tab is read.</p>
+                      ) : mapped ? null : (
+                        <p className="self-end text-sm text-slate-600">Not mapped. This tab is copied as it is.</p>
                       )}
                     </div>
-                    {subjects ? <p className="text-xs text-slate-600">{subjects}</p> : null}
-                    <ProblemList problems={problems[i] ?? []} ready="Ready. The whole tab will be compared with the org." />
+                    {mapped && t.layout === 'long' && t.kind ? (
+                      <LongMapping sheet={s} config={t.long} onChange={(long) => setTab({ ...t, long })} />
+                    ) : null}
+                    {mapped && subjects ? <p className="text-xs text-slate-600">{subjects}</p> : null}
+                    {mapped ? <ProblemList problems={problems[i] ?? []} ready="Ready. The whole tab will be compared with the org." /> : null}
                     <details className="text-xs">
                       <summary className="cursor-pointer text-slate-600">Preview first rows</summary>
                       <div className="mt-2">

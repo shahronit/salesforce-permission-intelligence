@@ -19,7 +19,7 @@ import { getIntegration } from '../integrations/store.js';
 import { createRun } from '../jobs/runner.js';
 import { personaFromRunId } from '../jobs/scope.js';
 import { runValidationCheck, summarize, validationDir } from '../validation/check.js';
-import { sheetFromGrid, type ParsedSheet } from '../validation/parseUpload.js';
+import { headerRowCandidates, sheetFromGrid, type ParsedSheet } from '../validation/parseUpload.js';
 import { AccessModel } from './accessModel.js';
 import { blockProblems, compareBlocks, type BlockOutcome, type BlockResultRow } from './blockLayout.js';
 import { sourceFor, updateStem } from './sources.js';
@@ -42,6 +42,7 @@ export type LinkRow = {
   allowed_movers_json: string;
   comment_on_ticket: number;
   enabled: number;
+  user_id?: string | null;
 };
 
 type SyncRow = {
@@ -132,7 +133,7 @@ async function startRun(link: LinkRow, sync: SyncRow) {
   const deadline = Date.now() + 3 * 3600_000;
   for (;;) {
     try {
-      return createRun(link.environment_id, cfg, sync.ticket_key.trim() ? `jira:${sync.ticket_key}` : 'manual');
+      return createRun(link.environment_id, cfg, sync.ticket_key.trim() ? `jira:${sync.ticket_key}` : 'manual', null, link.user_id ?? null);
     } catch (err) {
       if ((err as { statusCode?: number }).statusCode !== 409 || Date.now() > deadline) throw err;
       setStatus(sync.id, 'Extracting', 'Waiting for another extraction of this org to finish');
@@ -150,6 +151,23 @@ async function waitForRun(runId: string) {
   }
 }
 
+function neededHeaders(cfg: MatrixSheetConfig) {
+  if (cfg.layout === 'wide') return [cfg.itemColumn, cfg.objectColumn, ...cfg.subjectColumns].filter(Boolean) as string[];
+  if (cfg.layout === 'long') return Object.values(cfg.mapping);
+  return [];
+}
+
+function sheetForConfig(tab: RawTab | undefined, cfg: MatrixSheetConfig, fallback?: ParsedSheet) {
+  if (!tab) return fallback;
+  const need = neededHeaders(cfg);
+  const starts: Array<number | undefined> = [undefined, ...headerRowCandidates(tab.grid)];
+  for (const start of starts) {
+    const s = sheetFromGrid(tab.name, tab.grid, start);
+    if (s && need.every((h) => s.headers.includes(h))) return s;
+  }
+  return fallback ?? sheetFromGrid(tab.name, tab.grid) ?? undefined;
+}
+
 /** Long-layout sheets for the check, with matrix tabs pivoted, plus the problems that stop the check. */
 export function prepareSheets(parsed: ParsedSheet[], sheets: MatrixSheetConfig[], raw: RawTab[], persona?: string | null) {
   const byName = new Map(parsed.map((s) => [s.name, s]));
@@ -159,7 +177,7 @@ export function prepareSheets(parsed: ParsedSheet[], sheets: MatrixSheetConfig[]
   const blockCfgs: BlockSheetConfig[] = [];
   const problems: string[] = [];
   for (const cfg of sheets.filter((s) => s.include)) {
-    const sheet = byName.get(cfg.sheetName);
+    const sheet = sheetForConfig(rawByName.get(cfg.sheetName), cfg, byName.get(cfg.sheetName));
     if (!sheet) {
       problems.push(`Tab "${cfg.sheetName}" is no longer in the sheet`);
       continue;

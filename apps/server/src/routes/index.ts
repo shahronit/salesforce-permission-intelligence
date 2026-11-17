@@ -12,6 +12,7 @@ import {
 } from '@spi/shared';
 import { getDb, nowIso, newId } from '../db/client.js';
 import { audit } from '../auth.js';
+import { ownedSql, requestUserId } from '../owner.js';
 import { buildCapabilityReport, getGateway } from '../salesforce/gateway.js';
 import { getConnectJob, saveVerifiedEnvironment, startWebLogin } from '../salesforce/orgLogin.js';
 import { getAppScope, getUserPermissionSets, getUserPublicGroups, listApps, searchUsers } from '../salesforce/scopeLookups.js';
@@ -48,8 +49,9 @@ export function registerRoutes(app: FastifyInstance) {
 
   app.get('/api/capabilities', async () => buildCapabilityReport());
 
-  app.get('/api/environments', async () => {
-    return getDb().prepare('SELECT * FROM environments ORDER BY created_at').all();
+  app.get('/api/environments', async (req) => {
+    const own = ownedSql(req);
+    return getDb().prepare(`SELECT * FROM environments WHERE 1=1${own.sql} ORDER BY created_at`).all(...own.params);
   });
 
   app.get('/api/environments/cli-orgs', async () => {
@@ -65,9 +67,9 @@ export function registerRoutes(app: FastifyInstance) {
     const id = newId('env_');
     getDb()
       .prepare(
-        `INSERT INTO environments(id,alias,label,status,created_at) VALUES(?,?,?,?,?)`,
+        `INSERT INTO environments(id,alias,label,status,created_at,user_id) VALUES(?,?,?,?,?,?)`,
       )
-      .run(id, body.alias, body.label ?? 'Unknown', 'Unknown', nowIso());
+      .run(id, body.alias, body.label ?? 'Unknown', 'Unknown', nowIso(), requestUserId(req));
     audit('environment.create', id, body.alias);
     return { id };
   });
@@ -207,10 +209,11 @@ export function registerRoutes(app: FastifyInstance) {
     }),
   );
 
-  app.get('/api/dashboard', async () => {
+  app.get('/api/dashboard', async (req) => {
     const db = getDb();
-    const envs = db.prepare('SELECT * FROM environments').all();
-    const last = db.prepare('SELECT * FROM runs ORDER BY created_at DESC LIMIT 1').get() as Record<string, unknown> | undefined;
+    const own = ownedSql(req);
+    const envs = db.prepare(`SELECT * FROM environments WHERE 1=1${own.sql}`).all(...own.params);
+    const last = db.prepare(`SELECT * FROM runs WHERE 1=1${own.sql} ORDER BY created_at DESC LIMIT 1`).get(...own.params) as Record<string, unknown> | undefined;
     const stats = last
       ? {
           permissionSets: (db.prepare('SELECT COUNT(*) AS c FROM sf_permission_sets WHERE run_id=?').get(last.id) as { c: number }).c,
@@ -221,11 +224,11 @@ export function registerRoutes(app: FastifyInstance) {
           recordTypes: (db.prepare('SELECT COUNT(*) AS c FROM perm_record_type WHERE run_id=?').get(last.id) as { c: number }).c,
         }
       : null;
-    const recent = db.prepare('SELECT * FROM runs ORDER BY created_at DESC LIMIT 8').all();
+    const recent = db.prepare(`SELECT * FROM runs WHERE 1=1${own.sql} ORDER BY created_at DESC LIMIT 8`).all(...own.params);
     const warnings = last
       ? db.prepare('SELECT * FROM exceptions WHERE run_id=? ORDER BY id DESC LIMIT 8').all(last.id)
       : [];
-    const personas = (db.prepare('SELECT COUNT(*) AS c FROM personas').get() as { c: number }).c;
+    const personas = (db.prepare(`SELECT COUNT(*) AS c FROM personas WHERE 1=1${own.sql}`).get(...own.params) as { c: number }).c;
     return { environments: envs, lastRun: last ?? null, stats, recent, warnings, personas, fixture: config.isTest || config.gateway === 'fixture' };
   });
 
@@ -239,7 +242,7 @@ export function registerRoutes(app: FastifyInstance) {
     const batchId = parsed.data.compareEnvironments && parsed.data.environmentIds.length > 1 ? newBatchId() : null;
     try {
       for (const envId of parsed.data.environmentIds) {
-        ids.push(createRun(envId, parsed.data, 'local-operator', batchId));
+        ids.push(createRun(envId, parsed.data, 'local-operator', batchId, requestUserId(req)));
       }
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode ?? 500;
@@ -248,7 +251,10 @@ export function registerRoutes(app: FastifyInstance) {
     return { runIds: ids };
   });
 
-  app.get('/api/runs', async () => getDb().prepare(`${RUN_SELECT} ORDER BY r.created_at DESC`).all());
+  app.get('/api/runs', async (req) => {
+    const own = ownedSql(req, 'r.user_id');
+    return getDb().prepare(`${RUN_SELECT} WHERE 1=1${own.sql} ORDER BY r.created_at DESC`).all(...own.params);
+  });
 
   app.get('/api/runs/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -389,8 +395,9 @@ export function registerRoutes(app: FastifyInstance) {
     return { id };
   });
 
-  app.get('/api/personas', async () => {
-    const personas = getDb().prepare('SELECT * FROM personas ORDER BY name').all();
+  app.get('/api/personas', async (req) => {
+    const own = ownedSql(req);
+    const personas = getDb().prepare(`SELECT * FROM personas WHERE 1=1${own.sql} ORDER BY name`).all(...own.params);
     const mappings = getDb().prepare('SELECT * FROM persona_mappings').all();
     return { personas, mappings };
   });
@@ -401,10 +408,10 @@ export function registerRoutes(app: FastifyInstance) {
     const id = newId('per_');
     getDb()
       .prepare(
-        `INSERT INTO personas(id,name,description,business_role,mapping_criteria,mapping_status,mapping_source,created_at,updated_at)
-         VALUES(?,?,?,?,?,'Proposed','manual',?,?)`,
+        `INSERT INTO personas(id,name,description,business_role,mapping_criteria,mapping_status,mapping_source,created_at,updated_at,user_id)
+         VALUES(?,?,?,?,?,'Proposed','manual',?,?,?)`,
       )
-      .run(id, parsed.data.name, parsed.data.description, parsed.data.businessRole, parsed.data.mappingCriteria, nowIso(), nowIso());
+      .run(id, parsed.data.name, parsed.data.description, parsed.data.businessRole, parsed.data.mappingCriteria, nowIso(), nowIso(), requestUserId(req));
     getDb().prepare('INSERT INTO persona_history(persona_id,action,actor,detail,ts) VALUES(?,?,?,?,?)').run(id, 'created', 'local-operator', parsed.data.name, nowIso());
     audit('persona.create', id);
     return { id };
@@ -525,7 +532,10 @@ export function registerRoutes(app: FastifyInstance) {
     }
   });
 
-  app.get('/api/schedules', async () => getDb().prepare('SELECT * FROM schedules ORDER BY created_at DESC').all());
+  app.get('/api/schedules', async (req) => {
+    const own = ownedSql(req);
+    return getDb().prepare(`SELECT * FROM schedules WHERE 1=1${own.sql} ORDER BY created_at DESC`).all(...own.params);
+  });
 
   app.post('/api/schedules', async (req, reply) => {
     const parsed = scheduleSchema.safeParse(req.body);
@@ -533,10 +543,10 @@ export function registerRoutes(app: FastifyInstance) {
     const id = newId('sch_');
     getDb()
       .prepare(
-        'INSERT INTO schedules(id,name,cron,timezone,enabled,config_json,created_at) VALUES(?,?,?,?,?,?,?)',
+        'INSERT INTO schedules(id,name,cron,timezone,enabled,config_json,created_at,user_id) VALUES(?,?,?,?,?,?,?,?)',
       )
-      .run(id, parsed.data.name, parsed.data.cron, parsed.data.timezone, parsed.data.enabled ? 1 : 0, JSON.stringify(parsed.data.config), nowIso());
-    if (parsed.data.enabled) startSchedule(id, parsed.data.cron, parsed.data.timezone, parsed.data.config);
+      .run(id, parsed.data.name, parsed.data.cron, parsed.data.timezone, parsed.data.enabled ? 1 : 0, JSON.stringify(parsed.data.config), nowIso(), requestUserId(req));
+    if (parsed.data.enabled) startSchedule(id, parsed.data.cron, parsed.data.timezone, parsed.data.config, requestUserId(req));
     audit('schedule.create', id);
     return { id };
   });
@@ -549,7 +559,7 @@ export function registerRoutes(app: FastifyInstance) {
       .prepare('UPDATE schedules SET name=?, cron=?, timezone=?, enabled=?, config_json=? WHERE id=?')
       .run(parsed.data.name, parsed.data.cron, parsed.data.timezone, parsed.data.enabled ? 1 : 0, JSON.stringify(parsed.data.config), id);
     stopSchedule(id);
-    if (parsed.data.enabled) startSchedule(id, parsed.data.cron, parsed.data.timezone, parsed.data.config);
+    if (parsed.data.enabled) startSchedule(id, parsed.data.cron, parsed.data.timezone, parsed.data.config, requestUserId(req));
     return { ok: true };
   });
 

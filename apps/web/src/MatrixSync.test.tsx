@@ -255,12 +255,19 @@ describe('Update your matrix', () => {
     await screen.findByLabelText('This tab is Object Matrix');
     expect((screen.getByLabelText('Map all tabs') as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/1 of 2 selected/)).toBeTruthy();
-    expect(screen.queryByLabelText('This tab is Read Me')).toBeNull();
+    expect((screen.getByLabelText('Map tab Object Matrix') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Map tab Read Me') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText('This tab is Read Me') as HTMLSelectElement).value).toBe('');
+    expect(screen.getByText(/Not mapped. This tab is copied as it is/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('This tab is Read Me'), { target: { value: 'user_role' } });
+    expect((screen.getByLabelText('Map tab Read Me') as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/2 of 2 selected/)).toBeTruthy();
 
     fireEvent.click(screen.getByLabelText('Map one tab'));
     fireEvent.change(screen.getByLabelText('Tab to map'), { target: { value: '1' } });
     expect(screen.getByLabelText('This tab is Read Me')).toBeTruthy();
-    expect((screen.getByLabelText('This tab is Read Me') as HTMLSelectElement).value).toBe('');
+    expect(screen.queryByLabelText('This tab is Object Matrix')).toBeNull();
     expect(screen.getByText(/1 of 2 selected/)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save link' }) as HTMLButtonElement).disabled).toBe(true);
   });

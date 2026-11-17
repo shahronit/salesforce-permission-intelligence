@@ -48,15 +48,18 @@ const CRUD_FLAGS = ['create', 'read', 'edit', 'delete', 'view_all', 'modify_all'
 const NONE = new Set(['', '-', '--', 'n/a', 'na', 'none', 'no', 'no access', 'false', '0', 'n']);
 
 export type CrudFlags = Record<(typeof CRUD_FLAGS)[number], boolean>;
-export type CrudStyle = { useU: boolean; none: string; words: boolean };
+export type CrudStyle = { useU: boolean; none: string; words: boolean; allSuffix: string };
 
 export function parseCrud(raw: string): CrudFlags | null {
   const empty = Object.fromEntries(CRUD_FLAGS.map((f) => [f, false])) as CrudFlags;
   const s0 = raw.trim();
   if (NONE.has(s0.toLowerCase())) return empty;
+  if (/controlled\s+by\s+(parent|account)/i.test(s0)) return null;
   if (['yes', 'y', 'x', 'true', '\u2713', '\u2714'].includes(s0.toLowerCase())) return { ...empty, read: true };
   let s = s0.toUpperCase();
   s = s
+    .replace(/\(MERGE\)/g, '')
+    .replace(/\(\s*ALL\s*\)/g, 'V')
     .replace(/VIEW\s*ALL(\s*RECORDS)?/g, 'V')
     .replace(/MODIFY\s*ALL(\s*RECORDS)?/g, 'M')
     .replace(/CREATE/g, 'C')
@@ -66,7 +69,7 @@ export function parseCrud(raw: string): CrudFlags | null {
     .replace(/DELETE/g, 'D')
     .replace(/\bVA\b/g, 'V')
     .replace(/\bMA\b/g, 'M')
-    .replace(/[\s,/+|;&_-]/g, '');
+    .replace(/[\s,/+|;&_.()-]/g, '');
   if (!s || /[^CRUEDVM]/.test(s)) return null;
   return {
     create: s.includes('C'),
@@ -85,6 +88,7 @@ export function detectCrudStyle(values: string[]): CrudStyle {
     useU: seen.some((v) => /^[CRUDVMA\s,/+]*U[CRUDVMA\s,/+]*$/i.test(v)),
     none,
     words: seen.some((v) => /read|edit|create|delete/i.test(v)),
+    allSuffix: seen.some((v) => /\(\s*all\s*\)/i.test(v)) ? ' (All)' : '',
   };
 }
 
@@ -101,6 +105,10 @@ export function formatCrud(flags: Partial<Record<string, boolean | null>>, style
     return words.length ? words.join(', ') : style.none;
   }
   const letters = `${flags.create ? 'C' : ''}${flags.read ? 'R' : ''}${flags.edit ? (style.useU ? 'U' : 'E') : ''}${flags.delete ? 'D' : ''}`;
+  if (style.allSuffix) {
+    const out = `${letters}${flags.view_all ? style.allSuffix : ''}`.trim();
+    return out || style.none;
+  }
   const extra = [flags.view_all && 'VA', flags.modify_all && 'MA'].filter(Boolean) as string[];
   const out = [letters, ...extra].filter(Boolean).join(' ');
   return out || style.none;

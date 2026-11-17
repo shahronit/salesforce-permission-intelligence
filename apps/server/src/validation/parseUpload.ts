@@ -22,10 +22,22 @@ function clean(v: unknown) {
   return String(v ?? '').replace(/\u0000/g, '').trim();
 }
 
-/** Turns raw rows into a sheet: the first non-empty row is the header, blank rows are dropped. */
-function toSheet(name: string, raw: Array<{ n: number; cells: string[] }>): ParsedSheet | null {
-  const start = raw.findIndex((r) => r.cells.some(Boolean));
-  if (start < 0) return null;
+function filledCount(cells: string[]) {
+  return cells.filter(Boolean).length;
+}
+
+/** First non-empty row, or a wider row below when that first row is a title. */
+function headerStartIndex(raw: Array<{ cells: string[] }>) {
+  const filled = raw.map((r, i) => ({ i, n: filledCount(r.cells) })).filter((x) => x.n > 0);
+  if (!filled.length) return -1;
+  const first = filled[0];
+  if (first.n > 1) return first.i;
+  const next = filled.slice(1, 12).find((x) => x.n > first.n);
+  return next ? next.i : first.i;
+}
+
+function sheetAt(name: string, raw: Array<{ n: number; cells: string[] }>, start: number): ParsedSheet | null {
+  if (start < 0 || start >= raw.length) return null;
   const headerCells = raw[start].cells;
   let width = headerCells.length;
   while (width > 0 && !headerCells[width - 1]) width--;
@@ -43,12 +55,27 @@ function toSheet(name: string, raw: Array<{ n: number; cells: string[] }>): Pars
   return { name, headers, rows };
 }
 
+/** Turns raw rows into a sheet: the header row, then data rows (blank rows dropped). */
+function toSheet(name: string, raw: Array<{ n: number; cells: string[] }>): ParsedSheet | null {
+  const start = headerStartIndex(raw);
+  if (start < 0) return null;
+  return sheetAt(name, raw, start);
+}
+
+/** 0-based grid rows in the first 10 lines that could be a header (at least two filled cells). */
+export function headerRowCandidates(grid: string[][]): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < Math.min(grid.length, 10); i++) {
+    if (filledCount((grid[i] ?? []).map(clean)) >= 2) out.push(i);
+  }
+  return out;
+}
+
 /** Builds a sheet from every row of a tab (row 1 first), as read from Google Sheets or a workbook. */
-export function sheetFromGrid(name: string, grid: string[][]): ParsedSheet | null {
-  return toSheet(
-    name,
-    grid.map((cells, i) => ({ n: i + 1, cells: cells.map(clean) })),
-  );
+export function sheetFromGrid(name: string, grid: string[][], headerRow0?: number): ParsedSheet | null {
+  const raw = grid.map((cells, i) => ({ n: i + 1, cells: cells.map(clean) }));
+  if (headerRow0 != null) return sheetAt(name, raw, headerRow0);
+  return toSheet(name, raw);
 }
 
 function csvRecords(buf: Buffer): string[][] {

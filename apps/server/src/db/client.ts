@@ -18,6 +18,7 @@ export function getDb(): Database.Database {
   db.pragma('foreign_keys = ON');
   migrate(db);
   db.exec(fs.readFileSync(schemaPath, 'utf8'));
+  migrate(db);
   backfillRunNames(db);
   return db;
 }
@@ -43,11 +44,19 @@ function backfillRunNames(conn: Database.Database) {
 const ADDED_COLUMNS: Array<[table: string, column: string, type: string]> = [
   ['runs', 'name', 'TEXT'],
   ['runs', 'batch_id', 'TEXT'],
+  ['runs', 'user_id', 'TEXT'],
   ['comparisons', 'name', 'TEXT'],
   ['comparisons', 'left_label', 'TEXT'],
   ['comparisons', 'right_label', 'TEXT'],
   ['comparisons', 'batch_id', 'TEXT'],
+  ['comparisons', 'user_id', 'TEXT'],
   ['validation_rows', 'actual_json', 'TEXT'],
+  ['sessions', 'user_id', 'TEXT'],
+  ['environments', 'user_id', 'TEXT'],
+  ['matrix_links', 'user_id', 'TEXT'],
+  ['validations', 'user_id', 'TEXT'],
+  ['personas', 'user_id', 'TEXT'],
+  ['schedules', 'user_id', 'TEXT'],
 ];
 
 function migrate(conn: Database.Database) {

@@ -48,10 +48,14 @@ const NAV_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   settings: SettingsIcon,
 };
 
+type AuthUser = { id: string; email: string; name: string };
 type AuthStatus = {
   passwordRequired: boolean;
   setupRequired: boolean;
   authenticated: boolean;
+  accountsRequired?: boolean;
+  hasUsers?: boolean;
+  user?: AuthUser | null;
   csrfToken?: string;
 };
 
@@ -60,6 +64,9 @@ export default function App() {
   const [authed, setAuthed] = useState(false);
   const [setup, setSetup] = useState(false);
   const [passwordRequired, setPasswordRequired] = useState(false);
+  const [accountsRequired, setAccountsRequired] = useState(false);
+  const [hasUsers, setHasUsers] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [fixture, setFixture] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [bootNonce, setBootNonce] = useState(0);
@@ -71,6 +78,9 @@ export default function App() {
         const status = await api<AuthStatus>('/api/auth/status');
         if (cancelled) return;
         setPasswordRequired(Boolean(status.passwordRequired));
+        setAccountsRequired(Boolean(status.accountsRequired));
+        setHasUsers(Boolean(status.hasUsers));
+        setUser(status.user ?? null);
         setSetup(status.setupRequired);
         if (status.csrfToken) setCsrf(status.csrfToken);
         setApiError(null);
@@ -140,9 +150,12 @@ export default function App() {
     return (
       <Login
         setup={setup}
-        onDone={() => {
+        accounts={accountsRequired}
+        hasUsers={hasUsers}
+        onDone={(next) => {
           setAuthed(true);
           setSetup(false);
+          if (next) setUser(next);
         }}
       />
     );
@@ -205,7 +218,8 @@ export default function App() {
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-extrabold text-amber-800">Test Fixture</span>
             ) : null}
             <HelpLink />
-            {passwordRequired ? (
+            {user ? <span className="hidden text-xs font-bold text-indigo-800 sm:inline">{user.name}</span> : null}
+            {passwordRequired || accountsRequired || user ? (
               <button
                 className="font-bold text-indigo-700 hover:text-fuchsia-600"
                 onClick={async () => {
@@ -310,12 +324,69 @@ function HelpLink() {
   );
 }
 
-function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
+function Login({
+  setup,
+  accounts,
+  hasUsers,
+  onDone,
+}: {
+  setup: boolean;
+  accounts: boolean;
+  hasUsers: boolean;
+  onDone: (user?: AuthUser | null) => void;
+}) {
+  const [mode, setMode] = useState<'signin' | 'register'>(hasUsers ? 'signin' : 'register');
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const loc = useLocation();
   const nav = useNavigate();
+
+  if (!accounts) {
+    return (
+      <div className="relative flex min-h-full items-center justify-center p-4">
+        <FunBlobs />
+        <form
+          className="relative z-10 w-full max-w-md rounded-3xl border border-white/80 bg-white/90 p-6 shadow-xl"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setError(null);
+            try {
+              const path = setup ? '/api/auth/setup' : '/api/auth/login';
+              const body = setup ? { password, confirmPassword: confirm } : { password };
+              const res = await api<{ csrfToken: string }>(path, { method: 'POST', body: JSON.stringify(body) });
+              setCsrf(res.csrfToken);
+              onDone();
+              if (loc.pathname === '/login') nav('/');
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+            }
+          }}
+        >
+          <h1 className="text-xl font-extrabold">{setup ? 'Choose a lock for this site' : 'Unlock this site'}</h1>
+          <p className="mt-2 text-sm font-medium text-indigo-800/70">This lock is only for the hosted site. Salesforce access stays read-only.</p>
+          <ErrorBanner error={error} />
+          <label className="mt-4 block text-sm font-extrabold" htmlFor="password">
+            Password
+          </label>
+          <input id="password" className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          {setup ? (
+            <>
+              <label className="mt-3 block text-sm font-extrabold" htmlFor="confirm">
+                Confirm password
+              </label>
+              <input id="confirm" className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+            </>
+          ) : null}
+          <div className="mt-4">
+            <Button type="submit">{setup ? 'Save password' : 'Unlock'}</Button>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="relative flex min-h-full items-center justify-center p-4">
@@ -326,49 +397,61 @@ function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           e.preventDefault();
           setError(null);
           try {
-            const path = setup ? '/api/auth/setup' : '/api/auth/login';
-            const body = setup ? { password, confirmPassword: confirm } : { password };
-            const res = await api<{ csrfToken: string }>(path, { method: 'POST', body: JSON.stringify(body) });
+            const path = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
+            const body = mode === 'register' ? { email, name, password } : { email, password };
+            const res = await api<{ csrfToken: string; user?: AuthUser }>(path, { method: 'POST', body: JSON.stringify(body) });
             setCsrf(res.csrfToken);
-            onDone();
+            onDone(res.user ?? null);
             if (loc.pathname === '/login') nav('/');
           } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
           }
         }}
       >
-        <h1 className="text-xl font-extrabold">{setup ? 'Choose a lock for this site' : 'Unlock this site'}</h1>
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-fuchsia-400 to-sky-400 text-indigo-950 shadow-lg">
+          <Sparkles className="h-6 w-6" />
+        </div>
+        <h1 className="mt-4 text-xl font-extrabold">{mode === 'register' ? 'Create your account' : 'Sign in'}</h1>
         <p className="mt-2 text-sm font-medium text-indigo-800/70">
-          This lock is only for the hosted site. Salesforce access stays read-only.
+          Pulls, matrices, and org connections stay on this account. Salesforce is still read-only.
         </p>
         <ErrorBanner error={error} />
-        <label className="mt-4 block text-sm font-extrabold" htmlFor="password">
-          Password
+        <label className="mt-4 block text-sm font-extrabold" htmlFor="email">
+          Email
         </label>
-        <input
-          id="password"
-          className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2"
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-        {setup ? (
+        <input id="email" className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />
+        {mode === 'register' ? (
           <>
-            <label className="mt-3 block text-sm font-extrabold" htmlFor="confirm">
-              Confirm password
+            <label className="mt-3 block text-sm font-extrabold" htmlFor="name">
+              Name
             </label>
-            <input
-              id="confirm"
-              className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2"
-              type="password"
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-            />
+            <input id="name" className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
           </>
         ) : null}
+        <label className="mt-3 block text-sm font-extrabold" htmlFor="password">
+          Password
+        </label>
+        <input id="password" className="mt-1 w-full rounded-2xl border border-indigo-200 px-3 py-2" type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} />
         <div className="mt-4">
-          <Button type="submit">{setup ? 'Save password' : 'Unlock'}</Button>
+          <Button type="submit">{mode === 'register' ? 'Create account' : 'Sign in'}</Button>
         </div>
+        <p className="mt-4 text-sm font-medium text-indigo-800/80">
+          {mode === 'register' ? (
+            <>
+              Already have an account?{' '}
+              <button type="button" className="font-extrabold text-indigo-700" onClick={() => setMode('signin')}>
+                Sign in
+              </button>
+            </>
+          ) : (
+            <>
+              New here?{' '}
+              <button type="button" className="font-extrabold text-indigo-700" onClick={() => setMode('register')}>
+                Create an account
+              </button>
+            </>
+          )}
+        </p>
       </form>
     </div>
   );

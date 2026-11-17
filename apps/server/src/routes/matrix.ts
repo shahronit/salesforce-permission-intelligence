@@ -13,6 +13,7 @@ import {
   type SheetOrgHint,
 } from '@spi/shared';
 import { audit } from '../auth.js';
+import { ownedSql, requestUserId } from '../owner.js';
 import { getDb, newId, nowIso } from '../db/client.js';
 import { JiraClient } from '../integrations/jira.js';
 import { getIntegration } from '../integrations/store.js';
@@ -26,7 +27,7 @@ import { blockItems, detectBlocks, matchItem, suggestBlocks } from '../matrix/bl
 import { downloadHeaders, safeFilename } from '../reports/download.js';
 import { summarize, validationDir } from '../validation/check.js';
 import { detectLayout } from '../validation/layouts.js';
-import { MAX_UPLOAD_BYTES, readRawTabs, sheetFromGrid, type ParsedSheet } from '../validation/parseUpload.js';
+import { headerRowCandidates, MAX_UPLOAD_BYTES, readRawTabs, sheetFromGrid, type ParsedSheet } from '../validation/parseUpload.js';
 
 function sendError(reply: FastifyReply, err: unknown, fallback = 500) {
   const status = (err as { statusCode?: number }).statusCode ?? fallback;
@@ -58,16 +59,33 @@ function blockMeta(grid: string[][]) {
 
 function sheetMeta(read: SourceRead) {
   return read.tabs.map((t) => {
-    const s = sheetFromGrid(t.name, t.grid) ?? emptySheet(t.name);
     const blocks = blockMeta(t.grid);
-    const detected = blocks ? null : s.headers.length ? detectLayout(s.headers, s.name) : null;
+    const fallback = sheetFromGrid(t.name, t.grid) ?? emptySheet(t.name);
+    let best = {
+      sheet: fallback,
+      detected: blocks ? null : fallback.headers.length ? detectLayout(fallback.headers, fallback.name) : null,
+      wide: null as ReturnType<typeof detectWide>,
+      score: 0,
+    };
+    if (!blocks) {
+      const starts = new Set<number | undefined>([undefined, ...headerRowCandidates(t.grid)]);
+      for (const start of starts) {
+        const s = (start == null ? fallback : sheetFromGrid(t.name, t.grid, start)) ?? emptySheet(t.name);
+        if (!s.headers.length) continue;
+        const detected = detectLayout(s.headers, s.name);
+        const wide = detected ? null : detectWide(s);
+        const score = (detected ? 20 : 0) + (wide?.subjectColumns.length ?? 0) + (wide?.subjectsAsRows ? 8 : 0);
+        if (score > best.score) best = { sheet: s, detected, wide, score };
+      }
+    }
+    const s = best.sheet;
     return {
       name: t.name,
       headers: s.headers,
       rowCount: s.rows.length,
       sample: s.rows.slice(0, 5).map((r) => r.cells),
-      detected,
-      wide: detected || blocks || !s.headers.length ? null : detectWide(s),
+      detected: best.detected,
+      wide: blocks || best.detected ? null : best.wide,
       blocks,
     };
   });
@@ -271,7 +289,10 @@ export function registerMatrixRoutes(app: FastifyInstance) {
     };
   });
 
-  app.get('/api/matrix/links', async () => (getDb().prepare(`${LINK_SELECT} ORDER BY l.created_at DESC`).all() as Parameters<typeof linkView>[0][]).map(linkView));
+  app.get('/api/matrix/links', async (req) => {
+    const own = ownedSql(req, 'l.user_id');
+    return (getDb().prepare(`${LINK_SELECT} WHERE 1=1${own.sql} ORDER BY l.created_at DESC`).all(...own.params) as Parameters<typeof linkView>[0][]).map(linkView);
+  });
 
   app.get('/api/matrix/links/:id', async (req, reply) => {
     const l = getLink((req.params as { id: string }).id);
@@ -305,10 +326,10 @@ export function registerMatrixRoutes(app: FastifyInstance) {
       getDb()
         .prepare(
           `INSERT INTO matrix_links(id, name, source_kind, source_ref, source_title, environment_id, run_config_json, sheets_json, jira_jql, trigger_status,
-             allowed_movers_json, comment_on_ticket, enabled, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+             allowed_movers_json, comment_on_ticket, enabled, created_at, updated_at, user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(id, b.name, b.sourceKind, b.sourceRef, title, b.environmentId, runConfig, JSON.stringify(b.sheets), b.jiraJql, b.triggerStatus,
-          JSON.stringify(b.allowedMovers), b.commentOnTicket ? 1 : 0, b.enabled ? 1 : 0, nowIso(), nowIso());
+          JSON.stringify(b.allowedMovers), b.commentOnTicket ? 1 : 0, b.enabled ? 1 : 0, nowIso(), nowIso(), requestUserId(req));
       audit('matrix.link_create', id, `${b.name} (${b.sourceKind})`);
       return linkView(getLink(id)!);
     } catch (err) {

@@ -12,19 +12,20 @@ export function loadSchedules() {
     timezone: string;
     enabled: number;
     config_json: string;
+    user_id: string | null;
   }>;
   for (const row of rows) {
-    if (row.enabled) startSchedule(row.id, row.cron, row.timezone, JSON.parse(row.config_json) as RunConfig);
+    if (row.enabled) startSchedule(row.id, row.cron, row.timezone, JSON.parse(row.config_json) as RunConfig, row.user_id);
   }
 }
 
-export function startSchedule(id: string, cron: string, timezone: string, config: RunConfig) {
+export function startSchedule(id: string, cron: string, timezone: string, config: RunConfig, userId: string | null = null) {
   jobs.get(id)?.stop();
   const job = new Cron(cron, { timezone }, () => {
     getDb().prepare('UPDATE schedules SET last_run_at = ?, last_status = ? WHERE id = ?').run(nowIso(), 'started', id);
     for (const envId of config.environmentIds) {
       try {
-        createRun(envId, config, 'scheduler');
+        createRun(envId, config, 'scheduler', null, userId);
       } catch (err) {
         getDb()
           .prepare('UPDATE schedules SET last_status = ? WHERE id = ?')

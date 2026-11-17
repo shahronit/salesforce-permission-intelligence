@@ -97,11 +97,23 @@ export function detectBlocks(grid: string[][]): BlockTable | null {
     for (let rr = 0; rr < r; rr++) {
       const cells = grid[rr] ?? [];
       const sample = blocks.map((b) => subjectName(cells[b.start] ?? '')).filter(Boolean);
-      const label = clean(cells[itemCol]);
+      let label = clean(cells[itemCol]);
+      if (!subjectTypeForLabel(label)) {
+        for (let c = 0; c < blocks[0].start; c++) {
+          const cand = clean(cells[c]);
+          if (subjectTypeForLabel(cand)) {
+            label = cand;
+            break;
+          }
+        }
+      }
       if (!label && !sample.length) continue;
       labelRows.push({ row: rr + 1, label, subjectType: subjectTypeForLabel(label), sample: sample.slice(0, 5) });
     }
-    return { headingRow: r, itemCol, apiCol, blocks, labelRows };
+    const table: BlockTable = { headingRow: r, itemCol, apiCol, blocks, labelRows };
+    // A single Create/Read/Edit/Delete header row is a long list export, not a subject-block matrix.
+    if (table.blocks.length < 2 && !table.labelRows.some((l) => l.sample.length || l.subjectType)) continue;
+    return table;
   }
   return null;
 }

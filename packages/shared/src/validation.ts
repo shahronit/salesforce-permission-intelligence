@@ -53,7 +53,7 @@ const OBJECT: ValidationField = {
   id: 'object',
   label: 'Object API name',
   kind: 'text',
-  synonyms: ['object', 'sobject', 'sobject type', 'object api name', 'object name'],
+  synonyms: ['object', 'objects', 'sobject', 'sobject type', 'object api name', 'object name'],
 };
 const flag = (id: string, label: string, synonyms: string[]): ValidationField => ({ id, label, kind: 'flag', synonyms });
 

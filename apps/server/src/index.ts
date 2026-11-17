@@ -4,7 +4,7 @@ import cookie from '@fastify/cookie';
 import staticFiles from '@fastify/static';
 import { config } from './config.js';
 import { getDb } from './db/client.js';
-import { prepareHostedAuth, registerAuth, requireAuth } from './auth.js';
+import { isPublicApiPath, prepareHostedAuth, registerAuth, requireAuth } from './auth.js';
 import { registerRoutes } from './routes/index.js';
 import { markInterrupted } from './jobs/runner.js';
 import { loadSchedules } from './scheduler.js';
@@ -33,14 +33,7 @@ await app.register(cookie);
 
 app.addHook('onRequest', async (req, reply) => {
   if (!req.url.startsWith('/api/')) return;
-  if (
-    req.url.startsWith('/api/auth/status') ||
-    req.url.startsWith('/api/auth/setup') ||
-    req.url.startsWith('/api/auth/login') ||
-    req.url === '/api/health'
-  ) {
-    return;
-  }
+  if (isPublicApiPath(req.url)) return;
   await requireAuth(req, reply);
 });
 

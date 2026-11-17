@@ -85,8 +85,10 @@ export const wideSheetSchema = z.object({
   itemColumn: headerName,
   /** Object column, for field and record type matrices whose item column holds only the field or record type name. */
   objectColumn: headerName.optional(),
-  /** One column per subject; the header is the subject name. */
+  /** One column per subject; the header is the subject name. When subjectsAsRows, these headers are the items (objects). */
   subjectColumns: z.array(headerName).min(1).max(300),
+  /** Each row is a subject (persona/profile) and each subjectColumns header is an object — Pentair Persona (CRUD) style. */
+  subjectsAsRows: z.boolean().optional(),
   /** Add rows for items the org grants that the sheet does not list. */
   addMissingRows: z.boolean().optional(),
 });

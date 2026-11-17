@@ -3,7 +3,7 @@ import { ACCESS_TYPES, SUBJECT_TYPES, accessTypeDef, guessMapping, mappingProble
 import { Card, Table } from './components';
 
 export type Detected = { accessType: string; accessTypeLabel: string; subjectType: SubjectType | 'column' | null; mapping: Record<string, string> };
-export type WideDetected = { accessType: string; itemColumn: string; objectColumn?: string; subjectColumns: string[] };
+export type WideDetected = { accessType: string; itemColumn: string; objectColumn?: string; subjectColumns: string[]; subjectsAsRows?: boolean };
 export type BlockDetected = {
   headingRow: number;
   blockCount: number;

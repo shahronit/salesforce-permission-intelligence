@@ -181,6 +181,41 @@ function applyLong(b: Builder, sheet: ParsedSheet, cfg: ValidationSheetConfig & 
   }
 }
 
+/** Subject-as-row matrix: write into the object column of the persona row, never retile the sheet. */
+function applyWideTransposed(
+  b: Builder,
+  sheet: ParsedSheet,
+  cfg: WideSheetConfig,
+  rows: ResultRow[],
+  encode: (header: string, data: ActualData) => string,
+) {
+  const type = cfg.accessType;
+  const itemCol = new Map(cfg.subjectColumns.map((h) => [lower(h), sheet.headers.indexOf(h)]));
+  const bySourceRow = new Map(sheet.rows.map((r) => [r.n, r.cells]));
+  for (const row of rows) {
+    const header = cfg.subjectColumns.find((h) => lower(h) === lower(row.item ?? '')) ?? null;
+    const c = header ? itemCol.get(lower(header)) : undefined;
+    if (!header || c === undefined || c < 0) continue;
+    const data = parse(row);
+    if (row.source_row === null) continue;
+    const r = ROW_OFFSET + row.source_row - 1;
+    const before = bySourceRow.get(row.source_row)?.[c] ?? '';
+    if (UNCHECKED_RESULTS.has(row.result) || Object.values(data.flags ?? {}).some((v) => v === null)) {
+      b.fills.push({ r, c, kind: 'unchecked' });
+      b.counts.unchecked++;
+      b.log.push([b.tab, String(row.source_row), row.subject ?? '', row.item ?? '', header, before, '', row.result, row.explanation ?? '']);
+      continue;
+    }
+    if (!CHANGE_RESULTS.has(row.result)) continue;
+    const after = encode(header, data);
+    const same = type === 'tab_settings' ? lower(before).replace(/[^a-z]/g, '') === lower(after).replace(/[^a-z]/g, '') : wideCellEquals(type, before, data.flags ?? {});
+    if (same) continue;
+    setCell(b, r, c, after, 'changed');
+    b.counts.changed++;
+    b.log.push([b.tab, String(row.source_row), row.subject ?? '', row.item ?? '', header, before, after, row.result, row.explanation ?? '']);
+  }
+}
+
 function applyWide(b: Builder, sheet: ParsedSheet, cfg: WideSheetConfig, rows: ResultRow[]) {
   const type = cfg.accessType;
   const subjectCol = new Map(cfg.subjectColumns.map((h) => [lower(h), sheet.headers.indexOf(h)]));
@@ -196,6 +231,10 @@ function applyWide(b: Builder, sheet: ParsedSheet, cfg: WideSheetConfig, rows: R
   };
   const encode = (header: string, data: ActualData) =>
     type === 'tab_settings' ? data.value || 'Hidden' : encoders.get(lower(header))!(data.flags ?? {});
+  if (cfg.subjectsAsRows) {
+    applyWideTransposed(b, sheet, cfg, rows, encode);
+    return;
+  }
 
   for (const row of rows) {
     const header = headerFor(row.subject);

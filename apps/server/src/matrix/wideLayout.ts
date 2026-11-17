@@ -43,29 +43,47 @@ function decode(codec: Codec, flags: string[], raw: string): string[] {
   return flags.map((f) => ((parsed as Record<string, boolean>)[f] ? 'TRUE' : 'FALSE'));
 }
 
-/** Turns a matrix tab into long rows (one per item and subject column), keeping the source row number. */
+/** Turns a matrix tab into long rows (one per item and subject), keeping the source row number. */
 export function pivotWide(sheet: ParsedSheet, cfg: WideSheetConfig, persona?: string | null): { sheet: ParsedSheet; cfg: ValidationSheetConfig } {
   const spec = WIDE_SPEC[cfg.accessType];
   const def = accessTypeDef(cfg.accessType)!;
   const itemIdx = sheet.headers.indexOf(cfg.itemColumn);
   const objIdx = cfg.objectColumn ? sheet.headers.indexOf(cfg.objectColumn) : -1;
-  const scoped = filterSubjectsToPersona(cfg.subjectColumns, persona, cfg.subjectType);
-  const subjectColumns = scoped.keep;
-  const subjectIdx = subjectColumns.map((h) => sheet.headers.indexOf(h));
   const flagHeaders = spec.flags.map((f) => def.fields.find((x) => x.id === f)?.label ?? f);
-  const headers = [SUBJECT_HEADER, ...(objIdx >= 0 ? [OBJECT_HEADER] : []), ITEM_HEADER, ...flagHeaders];
+  const headers = [SUBJECT_HEADER, ...(objIdx >= 0 && !cfg.subjectsAsRows ? [OBJECT_HEADER] : []), ITEM_HEADER, ...flagHeaders];
   const rows: ParsedSheet['rows'] = [];
-  for (const { n, cells } of sheet.rows) {
-    const item = (cells[itemIdx] ?? '').trim();
-    if (!item) continue;
-    const obj = objIdx >= 0 ? (cells[objIdx] ?? '').trim() : null;
-    subjectColumns.forEach((subject, i) => {
-      const raw = cells[subjectIdx[i]] ?? '';
-      rows.push({ n, cells: [subject, ...(obj !== null ? [obj] : []), item, ...decode(spec.codec, spec.flags, raw)] });
-    });
+  if (cfg.subjectsAsRows) {
+    const subjectIdx = itemIdx;
+    const scoped = filterSubjectsToPersona(
+      sheet.rows.map((r) => (r.cells[subjectIdx] ?? '').trim()).filter(Boolean),
+      persona,
+      cfg.subjectType,
+    );
+    const keep = new Set(scoped.keep.map((s) => s.toLowerCase()));
+    const itemCols = cfg.subjectColumns.map((h) => ({ item: h, idx: sheet.headers.indexOf(h) })).filter((x) => x.idx >= 0);
+    for (const { n, cells } of sheet.rows) {
+      const subject = (cells[subjectIdx] ?? '').trim();
+      if (!subject || (keep.size && !keep.has(subject.toLowerCase()))) continue;
+      for (const col of itemCols) {
+        rows.push({ n, cells: [subject, col.item, ...decode(spec.codec, spec.flags, cells[col.idx] ?? '')] });
+      }
+    }
+  } else {
+    const scoped = filterSubjectsToPersona(cfg.subjectColumns, persona, cfg.subjectType);
+    const subjectColumns = scoped.keep;
+    const subjectIdx = subjectColumns.map((h) => sheet.headers.indexOf(h));
+    for (const { n, cells } of sheet.rows) {
+      const item = (cells[itemIdx] ?? '').trim();
+      if (!item) continue;
+      const obj = objIdx >= 0 ? (cells[objIdx] ?? '').trim() : null;
+      subjectColumns.forEach((subject, i) => {
+        const raw = cells[subjectIdx[i]] ?? '';
+        rows.push({ n, cells: [subject, ...(obj !== null ? [obj] : []), item, ...decode(spec.codec, spec.flags, raw)] });
+      });
+    }
   }
   const mapping: Record<string, string> = { subject: SUBJECT_HEADER, [spec.item]: ITEM_HEADER };
-  if (objIdx >= 0) mapping.object = OBJECT_HEADER;
+  if (objIdx >= 0 && !cfg.subjectsAsRows) mapping.object = OBJECT_HEADER;
   spec.flags.forEach((f, i) => (mapping[f] = flagHeaders[i]));
   return {
     sheet: { name: sheet.name, headers, rows },
@@ -112,32 +130,69 @@ export function wideCellEquals(accessType: WideType, raw: string, flags: Record<
   return spec.flags.every((f, i) => decoded[i] === (flags[f] ? 'TRUE' : 'FALSE'));
 }
 
+function columnLooksLike(codec: Codec, vals: string[]) {
+  if (!vals.length) return false;
+  const ok = vals.filter((v) =>
+    codec === 'crud' ? parseCrud(v) : codec === 'fls' ? parseFls(v) : codec === 'flag' ? parseFlag(v) !== null : /default\s*(on|off)|hidden|visible|available/i.test(v),
+  );
+  return ok.length / vals.length >= 0.6;
+}
+
+const SKIP_HEADERS = new Set(['notes', 'note', 'licenses needed', 'old persona', 'persona breakout']);
+const SUBJECT_HEADERS = new Set(['persona', 'personas', 'profile', 'permission set', 'permission set name', 'user', 'username']);
+
+function detectTransposed(sheet: ParsedSheet): Omit<WideSheetConfig, 'sheetName' | 'include' | 'subjectType' | 'layout'> | null {
+  const norm = sheet.headers.map(normalizeHeader);
+  const subjectIdx = norm.findIndex((h) => SUBJECT_HEADERS.has(h));
+  if (subjectIdx < 0) return null;
+  const sample = sheet.rows.slice(0, 80);
+  const items = sheet.headers.filter((h, i) => {
+    if (i === subjectIdx || SKIP_HEADERS.has(norm[i])) return false;
+    const vals = sample.map((r) => (r.cells[i] ?? '').trim()).filter(Boolean);
+    return columnLooksLike('crud', vals);
+  });
+  if (items.length < 2) return null;
+  return { accessType: 'object_permissions', itemColumn: sheet.headers[subjectIdx], subjectColumns: items, subjectsAsRows: true };
+}
+
 /**
- * Suggests a matrix layout: an item column named like Object, Field, or Permission, and subject columns whose
- * cells read as access codes. Returns null when the tab does not look like a matrix.
+ * Suggests a matrix layout from the uploaded headers and cells. Prefers the user's orientation
+ * (item rows vs subject rows) so write-back can keep the same grid.
  */
 export function detectWide(sheet: ParsedSheet): Omit<WideSheetConfig, 'sheetName' | 'include' | 'subjectType' | 'layout'> | null {
+  const transposed = detectTransposed(sheet);
   const norm = sheet.headers.map(normalizeHeader);
+  const fieldSynonyms = accessTypeDef('field_permissions')?.fields.find((f) => f.id === 'field')?.synonyms ?? [];
+  const hasFieldColumn = norm.some((h) => fieldSynonyms.includes(h));
   for (const type of WIDE_ACCESS_TYPES) {
     const spec = WIDE_SPEC[type];
     const def = accessTypeDef(type)!;
     const synonyms = def.fields.find((f) => f.id === spec.item)?.synonyms ?? [];
     const itemIdx = norm.findIndex((h) => synonyms.includes(h));
     if (itemIdx < 0) continue;
-    const objIdx = spec.item !== 'object' ? norm.findIndex((h, i) => i !== itemIdx && ['object', 'object api name', 'sobject'].includes(h)) : -1;
+    if (type === 'object_permissions' && hasFieldColumn) continue;
+    const objIdx = spec.item !== 'object' ? norm.findIndex((h, i) => i !== itemIdx && ['object', 'object api name', 'sobject', 'sobject type'].includes(h)) : -1;
     const sample = sheet.rows.slice(0, 200);
     const subjects = sheet.headers.filter((_, i) => {
-      if (i === itemIdx || i === objIdx) return false;
+      if (i === itemIdx || i === objIdx || SKIP_HEADERS.has(norm[i])) return false;
       const vals = sample.map((r) => (r.cells[i] ?? '').trim()).filter(Boolean);
-      if (!vals.length) return false;
-      const ok = vals.filter((v) =>
-        spec.codec === 'crud' ? parseCrud(v) : spec.codec === 'fls' ? parseFls(v) : spec.codec === 'flag' ? parseFlag(v) !== null : /default\s*(on|off)|hidden|visible|available/i.test(v),
-      );
-      return ok.length / vals.length >= 0.8;
+      return columnLooksLike(spec.codec, vals);
     });
     if (subjects.length) {
+      if (transposed && transposed.subjectColumns.length > subjects.length) return transposed;
       return { accessType: type, itemColumn: sheet.headers[itemIdx], ...(objIdx >= 0 ? { objectColumn: sheet.headers[objIdx] } : {}), subjectColumns: subjects };
     }
+  }
+  if (transposed) return transposed;
+  const objectIdx = norm.findIndex((h) => ['object', 'objects', 'tab', 'tab name'].includes(h));
+  if (objectIdx >= 0 && !hasFieldColumn) {
+    const sample = sheet.rows.slice(0, 200);
+    const subjects = sheet.headers.filter((_, i) => {
+      if (i === objectIdx || SKIP_HEADERS.has(norm[i])) return false;
+      const vals = sample.map((r) => (r.cells[i] ?? '').trim()).filter(Boolean);
+      return columnLooksLike('vis', vals);
+    });
+    if (subjects.length) return { accessType: 'tab_settings', itemColumn: sheet.headers[objectIdx], subjectColumns: subjects };
   }
   return null;
 }
